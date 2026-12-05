@@ -343,7 +343,31 @@ pingLoop(); setInterval(pingLoop,5000);
 
 /* ---- CLOAKERS ---- */
 const bHtml=url=>`<!DOCTYPE html><html><head><title></title><style>*{margin:0;padding:0}html,body,iframe{width:100%;height:100%;border:none;overflow:hidden}</style></head><body><iframe src="${url}" allow="fullscreen"></iframe></body></html>`;
-$("#cloakerBtn").onclick=()=>{ $("#cloakerPanel").classList.remove("hidden"); };
+$("#cloakerBtn").onclick=()=>{ $("#cloakerPanel").classList.remove("hidden"); const li=$("#launcherUrl"); if(li&&!li.value) li.value=location.origin+"/"; };
+// Launcher: one HTML file that frames the hosted Universe full-screen. It can't
+// contain the proxy itself (service workers and Wisp need a real server).
+const launcherHtml=url=>`<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Universe</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}html,body{width:100%;height:100%;overflow:hidden;background:#070a1c;font-family:system-ui,sans-serif}
+iframe{position:fixed;inset:0;width:100%;height:100%;border:none}
+#msg{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;color:#c9cfe8;text-align:center;padding:24px}
+#msg b{font-size:28px;background:linear-gradient(135deg,#8a7cff,#ff8acd);-webkit-background-clip:text;background-clip:text;color:transparent}
+#msg a{color:#ff8acd}</style></head>
+<body><iframe id="u" src="${url}" allow="fullscreen; clipboard-read; clipboard-write; autoplay"></iframe>
+<div id="msg"><b>Universe</b><div>Couldn't reach <span id="h"></span>. The server may be asleep or offline.</div><div><a href="${url}" target="_blank" rel="noopener">Open it directly</a></div></div>
+<script>
+// If the server doesn't answer within 60s (free hosts sleep), show a help message.
+var ok=false;document.getElementById("u").onload=function(){ok=true;};
+document.getElementById("h").textContent=${JSON.stringify(url)};
+setTimeout(function(){if(!ok){document.getElementById("u").style.display="none";document.getElementById("msg").style.display="flex";}},60000);
+<\/script></body></html>`;
+$("#downloadLauncher").onclick=()=>{
+  let u=($("#launcherUrl").value||"").trim()||location.origin+"/";
+  if(!/^https?:\/\//i.test(u)) u="https://"+u;
+  try{ u=new URL(u).href; }catch{ alert("That isn't a valid address"); return; }
+  dlFile(launcherHtml(u),"universe.html","text/html");
+};
 $("#closeCloakerPanel").onclick=()=>$("#cloakerPanel").classList.add("hidden");
 $("#launchBlank").onclick=()=>{ const u=resolve($("#cloakUrl1").value); if(!u) return; const w=window.open("about:blank","_blank"); if(!w){alert("Allow popups");return;} w.document.open(); w.document.write(bHtml(u)); w.document.close(); };
 $("#downloadBlank").onclick=()=>{ const u=resolve($("#cloakUrl1").value)||"https://google.com"; const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([bHtml(u)],{type:"text/html"})); a.download="blank-cloak.html"; a.click(); URL.revokeObjectURL(a.href); };
