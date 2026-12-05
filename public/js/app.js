@@ -561,7 +561,12 @@ function updateLines(){
 }
 $("#feEditor").onscroll=()=>{ $("#feLines").scrollTop=$("#feEditor").scrollTop; };
 $("#feEditor").oninput=()=>{ stashCurrent(); updateLines(); save(); if($("#autorunToggle").checked){ clearTimeout(_feAuto); _feAuto=setTimeout(runCode,600); } };
-$("#feEditor").onkeydown=e=>{ if(e.key==="Tab"){ e.preventDefault(); const ta=e.target,s=ta.selectionStart; ta.value=ta.value.slice(0,s)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=s+2; stashCurrent(); updateLines(); } };
+$("#feEditor").onkeydown=e=>{
+  if(e.key==="Tab"){ e.preventDefault(); const ta=e.target;
+    // execCommand keeps Ctrl+Z working; fall back to a manual insert.
+    if(!document.execCommand("insertText",false,"  ")){ const s=ta.selectionStart; ta.value=ta.value.slice(0,s)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=s+2; ta.dispatchEvent(new Event("input")); } }
+  if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){ e.preventDefault(); runCode(); }
+};
 
 /* new file */
 function showNew(){ $("#feNewRow").classList.remove("hidden"); const i=$("#feNewInp"); i.value=""; i.focus(); }
@@ -575,23 +580,33 @@ $("#feCancelBtn").onclick=hideNew;
 $("#feNewInp").onkeydown=e=>{ if(e.key==="Enter") createFile(); if(e.key==="Escape") hideNew(); };
 
 /* build a combined runnable document from html/css/js files */
+// Every .css file is inlined in order and every .js file runs in order, each as
+// its own script so error line numbers point at the right line of that file.
 function buildDoc(withConsole){
   stashCurrent();
   const hf=S.files.find(f=>["html","htm"].includes(feExt(f.name)));
-  const cf=S.files.find(f=>feExt(f.name)==="css");
-  const jf=S.files.find(f=>feExt(f.name)==="js");
-  const h=hf?hf.content:"", c=cf?cf.content:"", j=jf?jf.content:"";
+  const css=S.files.filter(f=>feExt(f.name)==="css").map(f=>f.content||"").join("\n");
+  const jsFiles=S.files.filter(f=>["js","mjs"].includes(feExt(f.name)));
+  const h=hf?hf.content:"";
   const fix='<style>html,body{height:auto!important;overflow:auto!important}</style>';
-  const cap=withConsole?'<scr'+'ipt>(function(){var _c=["log","warn","error","info","debug"];_c.forEach(function(m){var o=console[m].bind(console);console[m]=function(){var a=[].slice.call(arguments).map(function(x){try{return typeof x==="object"?JSON.stringify(x,null,2):String(x);}catch(e){return String(x);}}).join(" ");parent.postMessage({type:"fe-console",method:m,message:a},"*");o.apply(console,arguments);};});window.onerror=function(msg,s,l){parent.postMessage({type:"fe-console",method:"error",message:msg+(l?" (line "+l+")":"")},"*");};})();</scr'+'ipt>':"";
-  const head=fix+cap+"<style>"+c+"</style>";
-  const bodyJs="<scr"+"ipt>"+j+"</scr"+"ipt>";
+  const cap=withConsole?'<scr'+'ipt>(function(){'+
+    'function send(m,a){try{parent.postMessage({type:"fe-console",method:m,message:a},"*");}catch(e){}}'+
+    'function fmt(x){try{if(x instanceof Error)return x.name+": "+x.message;return typeof x==="object"?JSON.stringify(x,null,2):String(x);}catch(e){return String(x);}}'+
+    '["log","warn","error","info","debug"].forEach(function(m){var o=console[m].bind(console);console[m]=function(){send(m,[].slice.call(arguments).map(fmt).join(" "));o.apply(console,arguments);};});'+
+    'window.addEventListener("error",function(e){send("error",(e.message||"Error")+(e.filename&&e.filename.indexOf("fe:")===0?" ("+e.filename.slice(3)+":"+e.lineno+")":(e.lineno?" (line "+e.lineno+")":"")));});'+
+    'window.addEventListener("unhandledrejection",function(e){send("error","Uncaught (in promise) "+fmt(e.reason));});'+
+    '})();</scr'+'ipt>':"";
+  // Run each JS file through an indirect eval tagged with its name, so the
+  // reported line is relative to that file instead of the combined document.
+  const run=jsFiles.map(f=>'<scr'+'ipt>(0,eval)('+JSON.stringify((f.content||"")+"\n//# sourceURL=fe:"+f.name).replace(/<\//g,"<\\/")+');</scr'+'ipt>').join("");
+  const head=fix+cap+"<style>"+css+"</style>";
   let doc;
   if(/<html|<!doctype/i.test(h)){
     doc=h;
     doc=/<\/head>/i.test(doc)?doc.replace(/<\/head>/i,head+"</head>"):head+doc;
-    doc=/<\/body>/i.test(doc)?doc.replace(/<\/body>/i,bodyJs+"</body>"):doc+bodyJs;
+    doc=/<\/body>/i.test(doc)?doc.replace(/<\/body>/i,run+"</body>"):doc+run;
   } else {
-    doc='<!DOCTYPE html><html><head><meta charset="UTF-8">'+head+"</head><body>"+h+bodyJs+"</body></html>";
+    doc='<!DOCTYPE html><html><head><meta charset="UTF-8">'+head+"</head><body>"+h+run+"</body></html>";
   }
   return doc;
 }
@@ -601,11 +616,11 @@ function runCode(){
   const blob=new Blob([buildDoc(true)],{type:"text/html"}), u=URL.createObjectURL(blob);
   const fr=$("#fePreview"); fr.onload=()=>URL.revokeObjectURL(u); fr.src=u;
 }
-window.addEventListener("message",e=>{ if(e.data&&e.data.type==="fe-console") addConsole(e.data.method,e.data.message); });
+window.addEventListener("message",e=>{ if(e.source!==$("#fePreview").contentWindow) return; if(e.data&&e.data.type==="fe-console") addConsole(String(e.data.method),String(e.data.message)); });
 function addConsole(m,msg){
   const out=$("#feConsole"); const em=out.querySelector(".c-empty"); if(em) em.remove();
   const icons={log:"›",warn:"!",error:"✕",info:"i",debug:"•"};
-  const el=document.createElement("div"); el.className="c-line "+(m==="debug"?"log":m);
+  const el=document.createElement("div"); el.className="c-line "+(["warn","error","info"].includes(m)?m:"log");
   el.innerHTML=`<span class="c-icon">${icons[m]||"›"}</span><span>${esc(msg)}</span>`;
   out.appendChild(el); out.scrollTop=out.scrollHeight;
   if(m==="error"){ _feErr++; const b=$("#feErrBadge"); b.textContent=_feErr; b.classList.add("show"); }
@@ -619,14 +634,14 @@ $("#autorunToggle").onchange=e=>{ if(e.target.checked) runCode(); };
 function dlFile(content,name,mime){ const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([content],{type:mime||"text/plain"})); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),120); }
 $("#dlBtn").onclick=()=>{ stashCurrent(); const map={html:"text/html",css:"text/css",js:"application/javascript",json:"application/json"};
   S.files.forEach((f,i)=>setTimeout(()=>dlFile(f.content||"",f.name.split("/").pop(),map[feExt(f.name)]||"text/plain"),i*250)); };
-$("#saveAppBtn").onclick=async()=>{ try{ const r=await fetch(location.href); const b=await r.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download="universe.html"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),120); }catch{} };
+$("#saveAppBtn").onclick=()=>dlFile(buildDoc(false),"project.html","text/html");
 $("#cloakCodeBtn").onclick=()=>{ const w=window.open("about:blank","_blank"); if(!w){ alert("Allow popups"); return; } w.document.open(); w.document.write(buildDoc(false)); w.document.close(); };
 
 bootApp();
 
 /* ---- KEYBOARD ---- */
 document.onkeydown=e=>{
-  if(e.key==="Escape"){ closePal(); ["themePanel","cloakerPanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
+  if(e.key==="Escape"){ closePal(); ["themePanel","cloakerPanel","codePanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
   const mod=e.ctrlKey||e.metaKey; if(!mod) return; const k=e.key.toLowerCase();
   const map={t:()=>mkTab(""),w:()=>{ const t=curTab(); if(t) closeTab(t.id); },l:()=>{ $("#omnibox").focus(); $("#omnibox").select(); },k:openPal,b:()=>$("#sidebar").classList.toggle("collapsed"),e:toggleCode,d:()=>$("#starBtn").click(),r:()=>$("#reloadBtn").click(),",":openTheme};
   if(map[k]){ e.preventDefault(); map[k](); return; }

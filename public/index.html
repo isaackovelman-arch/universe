@@ -104,11 +104,11 @@
         <button id="dlBtn" class="tb-btn" title="Download all files">
           <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg> Download
         </button>
-        <button id="saveAppBtn" class="tb-btn" title="Save a self-contained copy of this app">
-          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 21v-6h8v6M8 3v5h6"/></svg> Save
+        <button id="saveAppBtn" class="tb-btn" title="Export the project as one HTML file">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 21v-6h8v6M8 3v5h6"/></svg> Export
         </button>
         <span class="tb-sep"></span>
-        <button id="runBtn" class="tb-btn run"><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8V4z" fill="currentColor" stroke="none"/></svg> Run</button>
+        <button id="runBtn" class="tb-btn run" title="Run (Ctrl+Enter)"><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8V4z" fill="currentColor" stroke="none"/></svg> Run</button>
         <button id="cloakCodeBtn" class="tb-btn"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v6c0 5 4 8 9 9 5-1 9-4 9-9V7z"/></svg> Cloak</button>
         <label class="tb-autorun"><input type="checkbox" id="autorunToggle" /> Auto-run</label>
       </div>
@@ -138,7 +138,7 @@
       </div>
       <div class="fe-right">
         <div class="fe-right-head"><span>Live Preview</span><span class="live-dot"></span></div>
-        <iframe id="fePreview" class="fe-preview" sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"></iframe>
+        <iframe id="fePreview" class="fe-preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe>
         <div class="fe-console-head"><span>Console <span id="feErrBadge" class="err-badge"></span></span><button id="feClearConsole" class="console-clear">Clear</button></div>
         <div id="feConsole" class="fe-console"><div class="c-empty">Console output will appear here…</div></div>
       </div>
