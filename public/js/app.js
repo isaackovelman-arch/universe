@@ -1,8 +1,6 @@
 document.addEventListener("DOMContentLoaded", () => {
 "use strict";
 
-const PASSWORD = "isaac0619";
-
 const THEMES  = ["aurora","daylight","obsidian","rose"];
 const ACCENTS = [["#8a7cff","#ff8acd"],["#5bc8ff","#7dffb0"],["#ff8a5c","#ffd166"],["#ff6bdc","#8a7cff"],["#5cffc2","#5bc8ff"],["#ffd166","#ff6bdc"]];
 
@@ -10,29 +8,25 @@ const $   = s => document.querySelector(s);
 const uid = () => Math.random().toString(36).slice(2,9);
 const esc = s => String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-/* ---- LOCK SCREEN ---- */
-function unlock() {
-  const val = $("#lockPassword").value;
-  if (val === PASSWORD) {
-    $("#lockScreen").style.display = "none";
-    $("#app").classList.remove("hidden");
-    bootApp();
-  } else {
-    $("#lockError").classList.remove("hidden");
-    $("#lockPassword").value = "";
-    $("#lockPassword").focus();
-  }
-}
-
-$("#lockSubmit").onclick = unlock;
-$("#lockPassword").onkeydown = e => { if (e.key === "Enter") unlock(); };
-setTimeout(() => $("#lockPassword").focus(), 100);
-
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, bookmarks:[], files:[], activeFileId:null,
-  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:true,transport:"epoxy",homepage:"",logLimit:200} };
+  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",transport:"epoxy",homepage:"",logLimit:200} };
 
-const PUBLIC_WISP = "wss://anura.pro/";
+// Search engines for the omnibox / new-tab search. The query is appended to each URL.
+const SEARCH_ENGINES = {
+  google:     ["Google",          "https://www.google.com/search?q="],
+  bing:       ["Microsoft Bing",  "https://www.bing.com/search?q="],
+  yahoo:      ["Yahoo! Search",   "https://search.yahoo.com/search?p="],
+  yandex:     ["Yandex",          "https://yandex.com/search/?text="],
+  duckduckgo: ["DuckDuckGo",      "https://duckduckgo.com/?q="],
+  baidu:      ["Baidu",           "https://www.baidu.com/s?wd="],
+  naver:      ["Naver",           "https://search.naver.com/search.naver?query="],
+  ecosia:     ["Ecosia",          "https://www.ecosia.org/search?q="],
+  seznam:     ["Seznam",          "https://search.seznam.cz/?q="],
+  ask:        ["Ask.com",         "https://www.ask.com/web?q="],
+  brave:      ["Brave Search",    "https://search.brave.com/search?q="],
+};
+const engine = () => SEARCH_ENGINES[S.settings.search] || SEARCH_ENGINES.google;
 
 let _st;
 function save() {
@@ -82,46 +76,52 @@ async function bootApp() {
     if (d.settings) Object.assign(S.settings, d.settings);
     if (d.bookmarks) S.bookmarks = d.bookmarks;
     if (d.files?.length) S.files = d.files;
-    applyTheme();
+    applyTheme(); updatePlaceholders();
     if (d.tabs?.length) {
       d.tabs.forEach(t => mkTab(t.url,{title:t.title,id:t.id,silent:true}));
       S.activeId = (d.activeId && S.tabs.find(t=>t.id===d.activeId)) ? d.activeId : S.tabs[0]?.id;
-    } else mkTab("",{silent:true});
+    } else { mkTab("",{silent:true}); S.activeId=S.tabs[0].id; }
     if (!S.files.length) S.files=defaultFiles();
     S.activeFileId = (d.activeFileId && S.files.find(f=>f.id===d.activeFileId)) ? d.activeFileId : S.files[0].id;
   } catch {
-    applyTheme(); mkTab("",{silent:true});
+    applyTheme(); mkTab("",{silent:true}); S.activeId=S.tabs[0].id;
     S.files=defaultFiles();
     S.activeFileId=S.files[0].id;
   }
   renderAll();
 }
 
-/* ---- PROXY (Scramjet SW when available, server /proxy fallback) ---- */
-let scramjet = null, scramjetReady = false, activeWisp = "";
+/* ---- PROXY (Scramjet 2.x controller when available, server /proxy fallback) ---- */
+let controller = null, scramjetReady = false, activeWisp = "", _swReg = null;
 
-// Fetch a URL through the current bare-mux transport; true if it actually works.
-async function wispHealthCheck() {
+function makeTransport(wisp) {
+  if (S.settings.transport === "libcurl") return new window.LibcurlTransport.LibcurlClient({ wisp });
+  const E = window.EpoxyTransport; return new (E.EpoxyClient || E.default)({ wisp });
+}
+
+// Fetch a page through a transport directly; true if the wisp server can reach the web.
+async function wispHealthCheck(transport) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), 9000);
-  const res = await fetch(location.origin + scramjet.encodeUrl("https://example.com"), { signal: ctrl.signal }).catch(() => null);
-  clearTimeout(to);
-  return !!(res && res.ok);
+  try {
+    if (!transport.ready) await transport.init();
+    const r = await transport.request(new URL("https://example.com/"), "GET", null, [], ctrl.signal);
+    return r.status > 0 && r.status < 500;
+  } catch { return false; }
+  finally { clearTimeout(to); }
+}
+
+async function registerSw() {
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
+  await navigator.serviceWorker.ready;
+  return reg.active || navigator.serviceWorker.controller;
 }
 
 async function initScramjet() {
-  scramjet = null; scramjetReady = false; activeWisp = "";
-  if (!window.isSecureContext || !("serviceWorker" in navigator) || typeof $scramjetLoadController === "undefined") return;
+  scramjetReady = false; activeWisp = "";
+  const ei=$("#engineInfo"); if(ei) ei.textContent="engine: connecting…";
+  if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.$scramjetController) { updateWispStatus(); return; }
   try {
-    const { ScramjetController } = $scramjetLoadController();
-    scramjet = new ScramjetController({
-      prefix: "/scramjet/",
-      files: { wasm: "/scram/scramjet.wasm.wasm", all: "/scram/scramjet.all.js", sync: "/scram/scramjet.sync.js" },
-    });
-    await scramjet.init();
-    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-    await navigator.serviceWorker.ready;
-    const conn = new BareMux.BareMuxConnection("/baremux/worker.js");
     const selfHosted = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/wisp/";
     // Try wisp servers in order and use the first that can actually fetch. A
     // custom server (if set) wins; self-hosted is next; the public wisp is a
@@ -129,27 +129,59 @@ async function initScramjet() {
     const candidates = [...new Set([
       S.settings.wisp && S.settings.wisp.trim(),
       selfHosted,
-      S.settings.publicWisp !== false ? PUBLIC_WISP : null,
+      S.settings.publicWisp && S.settings.publicWispUrl ? S.settings.publicWispUrl.trim() : null,
     ].filter(Boolean))];
-    const tpath = S.settings.transport === "libcurl" ? "/libcurl/index.mjs" : "/epoxy/index.mjs";
+    let transport = null;
     for (const wisp of candidates) {
-      try {
-        await conn.setTransport(tpath, [{ wisp }]);
-        if (await wispHealthCheck()) {
-          scramjetReady = true; activeWisp = wisp;
-          console.log("Scramjet proxy ready via", wisp);
-          updateWispStatus();
-          return;
-        }
-      } catch { /* try next wisp */ }
+      const t = makeTransport(wisp);
+      if (await wispHealthCheck(t)) { transport = t; activeWisp = wisp; break; }
     }
-    console.warn("Scramjet couldn't fetch on any wisp server; using /proxy fallback");
-    scramjet = null;
+    if (!transport) { console.warn("Scramjet couldn't fetch on any wisp server; using /proxy fallback"); updateWispStatus(); return; }
+
+    if (!controller) {
+      const { Controller, config } = window.$scramjetController;
+      config.scramjetPath = "/scram/scramjet.js";
+      config.wasmPath = "/scram/scramjet.wasm";
+      config.injectPath = "/controller/controller.inject.js";
+      _swReg = await registerSw();
+      controller = new Controller({ serviceworker: _swReg, transport });
+      await controller.wait();
+    } else {
+      controller.setTransport(transport);
+    }
+    scramjetReady = true;
+    console.log("Scramjet 2 proxy ready via", activeWisp);
+    // Tabs opened before the proxy was ready went through /proxy; move them over.
+    S.tabs.forEach(t => { if (t.url && t.frame && !t.sj) loadUrl(t, t.url); });
   } catch (e) {
     console.warn("Scramjet unavailable, using /proxy fallback:", e);
-    scramjet = null; scramjetReady = false;
+    scramjetReady = false;
   }
   updateWispStatus();
+}
+
+// Request inspector: a Scramjet plugin that taps each frame's fetch hooks.
+let _reqSeq = 0;
+function inspectorPlugin(frame) {
+  const P = window.$scramjet && window.$scramjet.Plugin;
+  if (!P) return;
+  const plug = new P("universe-inspector");
+  const hdrs = h => { const o = {}; try { (h || []).forEach(([k, v]) => o[k] = v); } catch {} return o; };
+  const pending = new WeakMap();
+  plug.tap(frame.hooks.fetch.request, (ctx, props) => {
+    try {
+      const id = ++_reqSeq; pending.set(ctx.request, id);
+      pushReqMsg({ kind: "req", id, url: String(props.url), method: props.init?.method || ctx.request.method,
+        destination: ctx.request.rawDestination, reqHeaders: hdrs(props.init?.headers), ts: Date.now() });
+    } catch {}
+  });
+  plug.tap(frame.hooks.fetch.preresponse, (ctx, props) => {
+    try {
+      const r = props.response, headers = hdrs(r.rawHeaders);
+      pushReqMsg({ kind: "res", id: pending.get(ctx.request) ?? null, url: r.url, status: r.status, statusText: r.statusText,
+        headers, contentType: headers["content-type"] || headers["Content-Type"] || "", ts: Date.now() });
+    } catch {}
+  });
 }
 
 function serverProxy(url) {
@@ -158,17 +190,12 @@ function serverProxy(url) {
     return location.origin + "/proxy/" + b;
   } catch { return url; }
 }
-function toProxy(url) {
-  if (scramjetReady && scramjet) {
-    try { const e = scramjet.encodeUrl(url); return /^https?:/i.test(e) ? e : location.origin + e; } catch {}
-  }
-  return serverProxy(url);
-}
+
 function resolve(v) {
   const t=(v||"").trim(); if(!t) return null;
   if(/^https?:\/\//i.test(t)) return t;
   if(/^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(t)&&!t.includes(" ")) return "https://"+t;
-  return "https://www.google.com/search?q="+encodeURIComponent(t);
+  return engine()[1]+encodeURIComponent(t);
 }
 
 /* ---- TABS ---- */
@@ -186,7 +213,16 @@ function mkFrame(tab) {
   f.setAttribute("sandbox","allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation");
   $("#viewport").appendChild(f); tab.frame=f;
 }
-function loadUrl(tab,url) { if(!tab.frame) mkFrame(tab); tab.frame.src=toProxy(url); }
+function loadUrl(tab,url) {
+  if(!tab.frame) mkFrame(tab);
+  if (scramjetReady && controller) {
+    try {
+      if (!tab.sj) { tab.sj = controller.createFrame(tab.frame); inspectorPlugin(tab.sj); }
+      tab.sj.go(url); return;
+    } catch (e) { console.warn("Scramjet navigation failed, using /proxy:", e); }
+  }
+  tab.frame.src = serverProxy(url);
+}
 function navTab(tab,url) {
   tab.url=url; tab.kind="proxy";
   try { tab.title=new URL(url).hostname.replace(/^www\./,""); } catch { tab.title=url.slice(0,28)||"Tab"; }
@@ -210,7 +246,7 @@ function renderTabsList(){
   const el=$("#tabsList"); el.innerHTML="";
   S.tabs.forEach(t=>{
     const d=document.createElement("div"); d.className="tab-item"+(t.id===S.activeId?" active":"");
-    d.innerHTML=`<span class="tab-fav">${t.kind==="newtab"?"✦":"🌐"}</span><span class="tab-title">${esc(t.title)}</span><span class="tab-close"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></span>`;
+    d.innerHTML=`<span class="tab-fav">${t.kind==="newtab"?'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>':`<img src="${esc(favicon(t.url))}" alt="" onerror="this.remove()">`}</span><span class="tab-title">${esc(t.title)}</span><span class="tab-close"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></span>`;
     d.onclick=()=>switchTab(t.id);
     d.querySelector(".tab-close").onclick=e=>{ e.stopPropagation(); closeTab(t.id); };
     el.appendChild(d);
@@ -225,22 +261,39 @@ function renderViewport(){
   if(t.kind==="newtab") mkNewTab();
 }
 
+const SHORTCUTS=[
+  ["YouTube","https://www.youtube.com"],["TikTok","https://www.tiktok.com"],["GeForce NOW","https://play.geforcenow.com"],
+  ["Roblox","https://www.roblox.com"],["Twitch","https://www.twitch.tv"],["Spotify","https://open.spotify.com"],
+  ["Instagram","https://www.instagram.com"],["Reddit","https://www.reddit.com"],["Discord","https://discord.com/app"],
+];
+// Favicons go through the server-side /proxy route so they still load on filtered networks.
+const favicon=u=>{ try{ return serverProxy("https://www.google.com/s2/favicons?sz=64&domain="+new URL(u).hostname); }catch{ return ""; } };
+function tileHtml(title,url){
+  return `<button class="tile" data-url="${esc(url)}" title="${esc(url)}"><span class="tile-icon"><img src="${esc(favicon(url))}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:${esc(JSON.stringify((title||'?')[0].toUpperCase()))}}))"></span><span class="tile-label">${esc(title)}</span></button>`;
+}
 function mkNewTab(){
   const pg=document.createElement("div"); pg.className="newtab active";
-  pg.innerHTML=`<div class="newtab-logo">Universe</div>
-    <form class="newtab-search" id="_ntf">
-      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="_nti" placeholder="Search Google or type a URL" autocomplete="off" />
-    </form>
-    <div class="newtab-shortcuts">${S.bookmarks.slice(0,8).map(b=>`<div class="shortcut" data-url="${esc(b.url)}"><div class="shortcut-icon">${esc((b.title||b.url||"?")[0].toUpperCase())}</div><div class="shortcut-label">${esc(b.title||b.url)}</div></div>`).join("")}</div>`;
+  const marks=S.bookmarks.filter(b=>!SHORTCUTS.some(([,u])=>u===b.url)).slice(0,6);
+  pg.innerHTML=`<div class="sky"><div class="stars s1"></div><div class="stars s2"></div><div class="moon"></div><div class="shooting"></div></div>
+    <svg class="hills" viewBox="0 0 1440 220" preserveAspectRatio="none"><path class="h1" d="M0 120 C240 60 420 150 720 100 S1200 40 1440 110 V220 H0Z"/><path class="h2" d="M0 170 C300 120 520 200 860 150 S1260 120 1440 160 V220 H0Z"/></svg>
+    <div class="nt-center">
+      <div class="nt-logo">Universe</div>
+      <div class="nt-sub">browse anything, from anywhere</div>
+      <form class="nt-search" id="_ntf">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="_nti" placeholder="Search ${esc(engine()[0])} or enter URL" autocomplete="off" spellcheck="false" />
+      </form>
+      <div class="tiles">${SHORTCUTS.map(([t,u])=>tileHtml(t,u)).join("")}${marks.map(b=>tileHtml(b.title||b.url,b.url)).join("")}</div>
+    </div>`;
   $("#viewport").appendChild(pg);
   pg.querySelector("#_ntf").onsubmit=e=>{ e.preventDefault(); go(pg.querySelector("#_nti").value); };
-  pg.querySelectorAll(".shortcut").forEach(s=>s.onclick=()=>go(s.dataset.url));
-  setTimeout(()=>pg.querySelector("#_nti").focus(),80);
+  pg.querySelectorAll(".tile").forEach(s=>s.onclick=()=>go(s.dataset.url));
+  setTimeout(()=>pg.querySelector("#_nti")?.focus(),80);
 }
 
 function renderBookmarks(){
   const el=$("#bookmarksList"); el.innerHTML="";
+  $("#sidebar").classList.toggle("empty",!S.bookmarks.length);
   S.bookmarks.forEach(b=>{ const d=document.createElement("div"); d.className="bookmark-item";
     d.innerHTML=`<svg viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 7 1-5 5 1.2 6.9L12 18l-6.3 3.2L7 14.3l-5-5 7-1z"/></svg><span>${esc(b.title||b.url)}</span>`;
     d.onclick=()=>go(b.url); el.appendChild(d); });
@@ -263,7 +316,7 @@ $("#omniboxForm").onsubmit=e=>{ e.preventDefault(); go($("#omnibox").value); $("
 $("#newTabBtn").onclick=()=>mkTab(S.settings.homepage||"");
 $("#backBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.back(); }catch{} };
 $("#fwdBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.forward(); }catch{} };
-$("#reloadBtn").onclick=()=>{ const t=curTab(); if(t?.frame) t.frame.src=t.frame.src; };
+$("#reloadBtn").onclick=()=>{ const t=curTab(); if(!t?.frame) return; if(t.sj){ try{ t.sj.reload(); return; }catch{} } t.frame.src=t.frame.src; };
 $("#starBtn").onclick=()=>{
   const t=curTab(); if(!t?.url) return;
   const i=S.bookmarks.findIndex(b=>b.url===t.url);
@@ -277,8 +330,16 @@ const toggleCode=()=>{
   if(opening){ if(!_feRan) runCode(); setTimeout(()=>$("#feEditor").focus(),60); }
 };
 $("#codePanelToggle").onclick=toggleCode;
-$("#codeToggleTop").onclick=toggleCode;
 $("#closeCodePanel").onclick=toggleCode;
+
+$("#settingsBtn").onclick=()=>{ const d=$("#devtools"); if(d.classList.contains("hidden")) d.classList.remove("hidden"); setDtTab("settings"); };
+$("#fullscreenBtn").onclick=()=>{ if(document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
+async function pingLoop(){
+  const t0=performance.now();
+  try{ await fetch("/api/ping",{cache:"no-store"}); $("#pingInfo").textContent="ping: "+Math.round(performance.now()-t0)+"ms"; }
+  catch{ $("#pingInfo").textContent="ping: offline"; }
+}
+pingLoop(); setInterval(pingLoop,5000);
 
 /* ---- CLOAKERS ---- */
 const bHtml=url=>`<!DOCTYPE html><html><head><title></title><style>*{margin:0;padding:0}html,body,iframe{width:100%;height:100%;border:none;overflow:hidden}</style></head><body><iframe src="${url}" allow="fullscreen"></iframe></body></html>`;
@@ -292,7 +353,7 @@ $("#downloadBlob").onclick=()=>{ const u=resolve($("#cloakUrl2").value)||"https:
 /* ---- PALETTE ---- */
 const cmds=()=>[
   {l:"New tab",k:"Ctrl+T",r:()=>mkTab("")},{l:"Close tab",k:"Ctrl+W",r:()=>{ const t=curTab(); if(t) closeTab(t.id); }},
-  {l:"Toggle sidebar",k:"Ctrl+B",r:()=>$("#sidebar").classList.toggle("collapsed")},
+  {l:"Toggle bookmarks bar",k:"Ctrl+B",r:()=>$("#sidebar").classList.toggle("collapsed")},
   {l:"Toggle code panel",k:"Ctrl+E",r:toggleCode},{l:"Cloakers",k:"",r:()=>$("#cloakerBtn").click()},
   {l:"Customize",k:"Ctrl+,",r:openTheme},{l:"Bookmark page",k:"Ctrl+D",r:()=>$("#starBtn").click()},
   ...S.tabs.map(t=>({l:"Switch: "+t.title,k:"",r:()=>switchTab(t.id)})),
@@ -348,7 +409,8 @@ function openTheme(){
 function updateWispStatus(){
   const el=$("#wispStatus2"); if(!el) return;
   el.classList.toggle("ok",scramjetReady);
-  el.textContent=scramjetReady ? ("✓ Scramjet active — "+activeWisp) : "Server /proxy (Scramjet inactive)";
+  el.textContent=scramjetReady ? ("✓ Scramjet 2 active — "+activeWisp) : "Server /proxy (Scramjet inactive)";
+  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+(scramjetReady?"scramjet 2":"fallback");
 }
 $("#themeBtn").onclick=openTheme;
 $("#closeThemePanel").onclick=()=>$("#themePanel").classList.add("hidden");
@@ -387,9 +449,6 @@ function pushReqMsg(m){
     renderReqList();
     if(selReqId!=null){ const r=reqLog.find(x=>x.id===selReqId); if(r) renderReqDetail(r); }
   }
-}
-if("serviceWorker" in navigator){
-  navigator.serviceWorker.addEventListener("message",e=>{ const m=e.data; if(m&&(m.kind==="req"||m.kind==="res")) pushReqMsg(m); });
 }
 
 const _mClass=m=>"m-"+String(m||"GET").toLowerCase();
@@ -434,10 +493,18 @@ $("#reqSearch").oninput=renderReqList;
 $("#reqClear").onclick=()=>{ reqLog=[]; selReqId=null; $("#reqCount").textContent=""; renderReqList(); $("#reqDetail").innerHTML='<div class="dt-empty">Select a request to see details.</div>'; };
 
 /* settings page */
+$("#setSearch").innerHTML=Object.entries(SEARCH_ENGINES).map(([k,[n]])=>`<option value="${k}">${esc(n)}</option>`).join("");
+$("#setSearch").onchange=e=>{ S.settings.search=e.target.value; updatePlaceholders(); save(); };
+function updatePlaceholders(){
+  const ph="Search "+engine()[0]+" or enter URL";
+  $("#omnibox").placeholder=ph; const n=$("#_nti"); if(n) n.placeholder=ph;
+}
 function fillSettings(){
   $("#setWisp").value=S.settings.wisp||"";
   $("#setTransport").value=S.settings.transport||"epoxy";
-  $("#setPublicWisp").checked=S.settings.publicWisp!==false;
+  $("#setPublicWisp").checked=!!S.settings.publicWisp;
+  $("#setPublicWispUrl").value=S.settings.publicWispUrl||"";
+  $("#setSearch").value=S.settings.search||"google";
   $("#setHome").value=S.settings.homepage||"";
   $("#setLogLimit").value=+S.settings.logLimit||200;
   updateWispStatus();
@@ -446,13 +513,15 @@ $("#setApply").onclick=async()=>{
   S.settings.wisp=$("#setWisp").value.trim();
   S.settings.transport=$("#setTransport").value;
   S.settings.publicWisp=$("#setPublicWisp").checked;
+  S.settings.publicWispUrl=$("#setPublicWispUrl").value.trim();
+  S.settings.search=$("#setSearch").value; updatePlaceholders();
   S.settings.homepage=$("#setHome").value.trim();
   S.settings.logLimit=Math.max(10,Math.min(1000,+$("#setLogLimit").value||200));
   save();
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
   await initScramjet();
 };
-$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:true,homepage:"",logLimit:200}); save(); fillSettings(); };
+$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",homepage:"",logLimit:200}); save(); fillSettings(); updatePlaceholders(); };
 
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};
@@ -492,7 +561,12 @@ function updateLines(){
 }
 $("#feEditor").onscroll=()=>{ $("#feLines").scrollTop=$("#feEditor").scrollTop; };
 $("#feEditor").oninput=()=>{ stashCurrent(); updateLines(); save(); if($("#autorunToggle").checked){ clearTimeout(_feAuto); _feAuto=setTimeout(runCode,600); } };
-$("#feEditor").onkeydown=e=>{ if(e.key==="Tab"){ e.preventDefault(); const ta=e.target,s=ta.selectionStart; ta.value=ta.value.slice(0,s)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=s+2; stashCurrent(); updateLines(); } };
+$("#feEditor").onkeydown=e=>{
+  if(e.key==="Tab"){ e.preventDefault(); const ta=e.target;
+    // execCommand keeps Ctrl+Z working; fall back to a manual insert.
+    if(!document.execCommand("insertText",false,"  ")){ const s=ta.selectionStart; ta.value=ta.value.slice(0,s)+"  "+ta.value.slice(ta.selectionEnd); ta.selectionStart=ta.selectionEnd=s+2; ta.dispatchEvent(new Event("input")); } }
+  if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){ e.preventDefault(); runCode(); }
+};
 
 /* new file */
 function showNew(){ $("#feNewRow").classList.remove("hidden"); const i=$("#feNewInp"); i.value=""; i.focus(); }
@@ -506,23 +580,33 @@ $("#feCancelBtn").onclick=hideNew;
 $("#feNewInp").onkeydown=e=>{ if(e.key==="Enter") createFile(); if(e.key==="Escape") hideNew(); };
 
 /* build a combined runnable document from html/css/js files */
+// Every .css file is inlined in order and every .js file runs in order, each as
+// its own script so error line numbers point at the right line of that file.
 function buildDoc(withConsole){
   stashCurrent();
   const hf=S.files.find(f=>["html","htm"].includes(feExt(f.name)));
-  const cf=S.files.find(f=>feExt(f.name)==="css");
-  const jf=S.files.find(f=>feExt(f.name)==="js");
-  const h=hf?hf.content:"", c=cf?cf.content:"", j=jf?jf.content:"";
+  const css=S.files.filter(f=>feExt(f.name)==="css").map(f=>f.content||"").join("\n");
+  const jsFiles=S.files.filter(f=>["js","mjs"].includes(feExt(f.name)));
+  const h=hf?hf.content:"";
   const fix='<style>html,body{height:auto!important;overflow:auto!important}</style>';
-  const cap=withConsole?'<scr'+'ipt>(function(){var _c=["log","warn","error","info","debug"];_c.forEach(function(m){var o=console[m].bind(console);console[m]=function(){var a=[].slice.call(arguments).map(function(x){try{return typeof x==="object"?JSON.stringify(x,null,2):String(x);}catch(e){return String(x);}}).join(" ");parent.postMessage({type:"fe-console",method:m,message:a},"*");o.apply(console,arguments);};});window.onerror=function(msg,s,l){parent.postMessage({type:"fe-console",method:"error",message:msg+(l?" (line "+l+")":"")},"*");};})();</scr'+'ipt>':"";
-  const head=fix+cap+"<style>"+c+"</style>";
-  const bodyJs="<scr"+"ipt>"+j+"</scr"+"ipt>";
+  const cap=withConsole?'<scr'+'ipt>(function(){'+
+    'function send(m,a){try{parent.postMessage({type:"fe-console",method:m,message:a},"*");}catch(e){}}'+
+    'function fmt(x){try{if(x instanceof Error)return x.name+": "+x.message;return typeof x==="object"?JSON.stringify(x,null,2):String(x);}catch(e){return String(x);}}'+
+    '["log","warn","error","info","debug"].forEach(function(m){var o=console[m].bind(console);console[m]=function(){send(m,[].slice.call(arguments).map(fmt).join(" "));o.apply(console,arguments);};});'+
+    'window.addEventListener("error",function(e){send("error",(e.message||"Error")+(e.filename&&e.filename.indexOf("fe:")===0?" ("+e.filename.slice(3)+":"+e.lineno+")":(e.lineno?" (line "+e.lineno+")":"")));});'+
+    'window.addEventListener("unhandledrejection",function(e){send("error","Uncaught (in promise) "+fmt(e.reason));});'+
+    '})();</scr'+'ipt>':"";
+  // Run each JS file through an indirect eval tagged with its name, so the
+  // reported line is relative to that file instead of the combined document.
+  const run=jsFiles.map(f=>'<scr'+'ipt>(0,eval)('+JSON.stringify((f.content||"")+"\n//# sourceURL=fe:"+f.name).replace(/<\//g,"<\\/")+');</scr'+'ipt>').join("");
+  const head=fix+cap+"<style>"+css+"</style>";
   let doc;
   if(/<html|<!doctype/i.test(h)){
     doc=h;
     doc=/<\/head>/i.test(doc)?doc.replace(/<\/head>/i,head+"</head>"):head+doc;
-    doc=/<\/body>/i.test(doc)?doc.replace(/<\/body>/i,bodyJs+"</body>"):doc+bodyJs;
+    doc=/<\/body>/i.test(doc)?doc.replace(/<\/body>/i,run+"</body>"):doc+run;
   } else {
-    doc='<!DOCTYPE html><html><head><meta charset="UTF-8">'+head+"</head><body>"+h+bodyJs+"</body></html>";
+    doc='<!DOCTYPE html><html><head><meta charset="UTF-8">'+head+"</head><body>"+h+run+"</body></html>";
   }
   return doc;
 }
@@ -532,11 +616,11 @@ function runCode(){
   const blob=new Blob([buildDoc(true)],{type:"text/html"}), u=URL.createObjectURL(blob);
   const fr=$("#fePreview"); fr.onload=()=>URL.revokeObjectURL(u); fr.src=u;
 }
-window.addEventListener("message",e=>{ if(e.data&&e.data.type==="fe-console") addConsole(e.data.method,e.data.message); });
+window.addEventListener("message",e=>{ if(e.source!==$("#fePreview").contentWindow) return; if(e.data&&e.data.type==="fe-console") addConsole(String(e.data.method),String(e.data.message)); });
 function addConsole(m,msg){
   const out=$("#feConsole"); const em=out.querySelector(".c-empty"); if(em) em.remove();
   const icons={log:"›",warn:"!",error:"✕",info:"i",debug:"•"};
-  const el=document.createElement("div"); el.className="c-line "+(m==="debug"?"log":m);
+  const el=document.createElement("div"); el.className="c-line "+(["warn","error","info"].includes(m)?m:"log");
   el.innerHTML=`<span class="c-icon">${icons[m]||"›"}</span><span>${esc(msg)}</span>`;
   out.appendChild(el); out.scrollTop=out.scrollHeight;
   if(m==="error"){ _feErr++; const b=$("#feErrBadge"); b.textContent=_feErr; b.classList.add("show"); }
@@ -550,12 +634,14 @@ $("#autorunToggle").onchange=e=>{ if(e.target.checked) runCode(); };
 function dlFile(content,name,mime){ const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([content],{type:mime||"text/plain"})); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),120); }
 $("#dlBtn").onclick=()=>{ stashCurrent(); const map={html:"text/html",css:"text/css",js:"application/javascript",json:"application/json"};
   S.files.forEach((f,i)=>setTimeout(()=>dlFile(f.content||"",f.name.split("/").pop(),map[feExt(f.name)]||"text/plain"),i*250)); };
-$("#saveAppBtn").onclick=async()=>{ try{ const r=await fetch(location.href); const b=await r.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download="universe.html"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),120); }catch{} };
+$("#saveAppBtn").onclick=()=>dlFile(buildDoc(false),"project.html","text/html");
 $("#cloakCodeBtn").onclick=()=>{ const w=window.open("about:blank","_blank"); if(!w){ alert("Allow popups"); return; } w.document.open(); w.document.write(buildDoc(false)); w.document.close(); };
+
+bootApp();
 
 /* ---- KEYBOARD ---- */
 document.onkeydown=e=>{
-  if(e.key==="Escape"){ closePal(); ["themePanel","cloakerPanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
+  if(e.key==="Escape"){ closePal(); ["themePanel","cloakerPanel","codePanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
   const mod=e.ctrlKey||e.metaKey; if(!mod) return; const k=e.key.toLowerCase();
   const map={t:()=>mkTab(""),w:()=>{ const t=curTab(); if(t) closeTab(t.id); },l:()=>{ $("#omnibox").focus(); $("#omnibox").select(); },k:openPal,b:()=>$("#sidebar").classList.toggle("collapsed"),e:toggleCode,d:()=>$("#starBtn").click(),r:()=>$("#reloadBtn").click(),",":openTheme};
   if(map[k]){ e.preventDefault(); map[k](); return; }
