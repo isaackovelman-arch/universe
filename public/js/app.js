@@ -30,9 +30,23 @@ setTimeout(() => $("#lockPassword").focus(), 100);
 
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, bookmarks:[], files:[], activeFileId:null,
-  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:true,transport:"epoxy",homepage:"",logLimit:200} };
+  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",transport:"epoxy",homepage:"",logLimit:200} };
 
-const PUBLIC_WISP = "wss://anura.pro/";
+// Search engines for the omnibox / new-tab search. The query is appended to each URL.
+const SEARCH_ENGINES = {
+  google:     ["Google",          "https://www.google.com/search?q="],
+  bing:       ["Microsoft Bing",  "https://www.bing.com/search?q="],
+  yahoo:      ["Yahoo! Search",   "https://search.yahoo.com/search?p="],
+  yandex:     ["Yandex",          "https://yandex.com/search/?text="],
+  duckduckgo: ["DuckDuckGo",      "https://duckduckgo.com/?q="],
+  baidu:      ["Baidu",           "https://www.baidu.com/s?wd="],
+  naver:      ["Naver",           "https://search.naver.com/search.naver?query="],
+  ecosia:     ["Ecosia",          "https://www.ecosia.org/search?q="],
+  seznam:     ["Seznam",          "https://search.seznam.cz/?q="],
+  ask:        ["Ask.com",         "https://www.ask.com/web?q="],
+  brave:      ["Brave Search",    "https://search.brave.com/search?q="],
+};
+const engine = () => SEARCH_ENGINES[S.settings.search] || SEARCH_ENGINES.google;
 
 let _st;
 function save() {
@@ -82,7 +96,7 @@ async function bootApp() {
     if (d.settings) Object.assign(S.settings, d.settings);
     if (d.bookmarks) S.bookmarks = d.bookmarks;
     if (d.files?.length) S.files = d.files;
-    applyTheme();
+    applyTheme(); updatePlaceholders();
     if (d.tabs?.length) {
       d.tabs.forEach(t => mkTab(t.url,{title:t.title,id:t.id,silent:true}));
       S.activeId = (d.activeId && S.tabs.find(t=>t.id===d.activeId)) ? d.activeId : S.tabs[0]?.id;
@@ -135,7 +149,7 @@ async function initScramjet() {
     const candidates = [...new Set([
       S.settings.wisp && S.settings.wisp.trim(),
       selfHosted,
-      S.settings.publicWisp !== false ? PUBLIC_WISP : null,
+      S.settings.publicWisp && S.settings.publicWispUrl ? S.settings.publicWispUrl.trim() : null,
     ].filter(Boolean))];
     let transport = null;
     for (const wisp of candidates) {
@@ -201,7 +215,7 @@ function resolve(v) {
   const t=(v||"").trim(); if(!t) return null;
   if(/^https?:\/\//i.test(t)) return t;
   if(/^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(t)&&!t.includes(" ")) return "https://"+t;
-  return "https://www.google.com/search?q="+encodeURIComponent(t);
+  return engine()[1]+encodeURIComponent(t);
 }
 
 /* ---- TABS ---- */
@@ -287,7 +301,7 @@ function mkNewTab(){
       <div class="nt-sub">browse anything, from anywhere</div>
       <form class="nt-search" id="_ntf">
         <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="_nti" placeholder="Search or enter URL" autocomplete="off" spellcheck="false" />
+        <input id="_nti" placeholder="Search ${esc(engine()[0])} or enter URL" autocomplete="off" spellcheck="false" />
       </form>
       <div class="tiles">${SHORTCUTS.map(([t,u])=>tileHtml(t,u)).join("")}${marks.map(b=>tileHtml(b.title||b.url,b.url)).join("")}</div>
     </div>`;
@@ -499,10 +513,18 @@ $("#reqSearch").oninput=renderReqList;
 $("#reqClear").onclick=()=>{ reqLog=[]; selReqId=null; $("#reqCount").textContent=""; renderReqList(); $("#reqDetail").innerHTML='<div class="dt-empty">Select a request to see details.</div>'; };
 
 /* settings page */
+$("#setSearch").innerHTML=Object.entries(SEARCH_ENGINES).map(([k,[n]])=>`<option value="${k}">${esc(n)}</option>`).join("");
+$("#setSearch").onchange=e=>{ S.settings.search=e.target.value; updatePlaceholders(); save(); };
+function updatePlaceholders(){
+  const ph="Search "+engine()[0]+" or enter URL";
+  $("#omnibox").placeholder=ph; const n=$("#_nti"); if(n) n.placeholder=ph;
+}
 function fillSettings(){
   $("#setWisp").value=S.settings.wisp||"";
   $("#setTransport").value=S.settings.transport||"epoxy";
-  $("#setPublicWisp").checked=S.settings.publicWisp!==false;
+  $("#setPublicWisp").checked=!!S.settings.publicWisp;
+  $("#setPublicWispUrl").value=S.settings.publicWispUrl||"";
+  $("#setSearch").value=S.settings.search||"google";
   $("#setHome").value=S.settings.homepage||"";
   $("#setLogLimit").value=+S.settings.logLimit||200;
   updateWispStatus();
@@ -511,13 +533,15 @@ $("#setApply").onclick=async()=>{
   S.settings.wisp=$("#setWisp").value.trim();
   S.settings.transport=$("#setTransport").value;
   S.settings.publicWisp=$("#setPublicWisp").checked;
+  S.settings.publicWispUrl=$("#setPublicWispUrl").value.trim();
+  S.settings.search=$("#setSearch").value; updatePlaceholders();
   S.settings.homepage=$("#setHome").value.trim();
   S.settings.logLimit=Math.max(10,Math.min(1000,+$("#setLogLimit").value||200));
   save();
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
   await initScramjet();
 };
-$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:true,homepage:"",logLimit:200}); save(); fillSettings(); };
+$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",homepage:"",logLimit:200}); save(); fillSettings(); updatePlaceholders(); };
 
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};
