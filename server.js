@@ -235,7 +235,8 @@ app.all(/^\/proxy\/(.+)$/, async (req, res) => {
 app.use(express.json({ limit: "5mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-// Scramjet + bare-mux + epoxy client bundles (served for the SW-based proxy).
+// Scramjet 2.x bundles: the core rewriter, the controller (page + service
+// worker halves) and the proxy transports that talk to the Wisp server.
 const mercury = path.join(__dirname, "node_modules", "@mercuryworkshop");
 const bundleOpts = {
   setHeaders(res, p) {
@@ -244,9 +245,12 @@ const bundleOpts = {
   },
 };
 app.use("/scram/", express.static(path.join(mercury, "scramjet/dist"), bundleOpts));
-app.use("/baremux/", express.static(path.join(mercury, "bare-mux/dist"), bundleOpts));
+app.use("/controller/", express.static(path.join(mercury, "scramjet-controller/dist"), bundleOpts));
 app.use("/epoxy/", express.static(path.join(mercury, "epoxy-transport/dist"), bundleOpts));
 app.use("/libcurl/", express.static(path.join(mercury, "libcurl-transport/dist"), bundleOpts));
+
+// Cheap endpoint the UI pings to show latency in the status bar.
+app.get("/api/ping", (_req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 
 const dataFile = path.join(__dirname, "data", "state.json");
 fs.mkdirSync(path.dirname(dataFile), { recursive: true });

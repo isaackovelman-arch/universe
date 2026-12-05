@@ -86,42 +86,48 @@ async function bootApp() {
     if (d.tabs?.length) {
       d.tabs.forEach(t => mkTab(t.url,{title:t.title,id:t.id,silent:true}));
       S.activeId = (d.activeId && S.tabs.find(t=>t.id===d.activeId)) ? d.activeId : S.tabs[0]?.id;
-    } else mkTab("",{silent:true});
+    } else { mkTab("",{silent:true}); S.activeId=S.tabs[0].id; }
     if (!S.files.length) S.files=defaultFiles();
     S.activeFileId = (d.activeFileId && S.files.find(f=>f.id===d.activeFileId)) ? d.activeFileId : S.files[0].id;
   } catch {
-    applyTheme(); mkTab("",{silent:true});
+    applyTheme(); mkTab("",{silent:true}); S.activeId=S.tabs[0].id;
     S.files=defaultFiles();
     S.activeFileId=S.files[0].id;
   }
   renderAll();
 }
 
-/* ---- PROXY (Scramjet SW when available, server /proxy fallback) ---- */
-let scramjet = null, scramjetReady = false, activeWisp = "";
+/* ---- PROXY (Scramjet 2.x controller when available, server /proxy fallback) ---- */
+let controller = null, scramjetReady = false, activeWisp = "", _swReg = null;
 
-// Fetch a URL through the current bare-mux transport; true if it actually works.
-async function wispHealthCheck() {
+function makeTransport(wisp) {
+  if (S.settings.transport === "libcurl") return new window.LibcurlTransport.LibcurlClient({ wisp });
+  const E = window.EpoxyTransport; return new (E.EpoxyClient || E.default)({ wisp });
+}
+
+// Fetch a page through a transport directly; true if the wisp server can reach the web.
+async function wispHealthCheck(transport) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), 9000);
-  const res = await fetch(location.origin + scramjet.encodeUrl("https://example.com"), { signal: ctrl.signal }).catch(() => null);
-  clearTimeout(to);
-  return !!(res && res.ok);
+  try {
+    if (!transport.ready) await transport.init();
+    const r = await transport.request(new URL("https://example.com/"), "GET", null, [], ctrl.signal);
+    return r.status > 0 && r.status < 500;
+  } catch { return false; }
+  finally { clearTimeout(to); }
+}
+
+async function registerSw() {
+  const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
+  await navigator.serviceWorker.ready;
+  return reg.active || navigator.serviceWorker.controller;
 }
 
 async function initScramjet() {
-  scramjet = null; scramjetReady = false; activeWisp = "";
-  if (!window.isSecureContext || !("serviceWorker" in navigator) || typeof $scramjetLoadController === "undefined") return;
+  scramjetReady = false; activeWisp = "";
+  const ei=$("#engineInfo"); if(ei) ei.textContent="engine: connecting…";
+  if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.$scramjetController) { updateWispStatus(); return; }
   try {
-    const { ScramjetController } = $scramjetLoadController();
-    scramjet = new ScramjetController({
-      prefix: "/scramjet/",
-      files: { wasm: "/scram/scramjet.wasm.wasm", all: "/scram/scramjet.all.js", sync: "/scram/scramjet.sync.js" },
-    });
-    await scramjet.init();
-    await navigator.serviceWorker.register("/sw.js", { scope: "/" });
-    await navigator.serviceWorker.ready;
-    const conn = new BareMux.BareMuxConnection("/baremux/worker.js");
     const selfHosted = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/wisp/";
     // Try wisp servers in order and use the first that can actually fetch. A
     // custom server (if set) wins; self-hosted is next; the public wisp is a
@@ -131,25 +137,57 @@ async function initScramjet() {
       selfHosted,
       S.settings.publicWisp !== false ? PUBLIC_WISP : null,
     ].filter(Boolean))];
-    const tpath = S.settings.transport === "libcurl" ? "/libcurl/index.mjs" : "/epoxy/index.mjs";
+    let transport = null;
     for (const wisp of candidates) {
-      try {
-        await conn.setTransport(tpath, [{ wisp }]);
-        if (await wispHealthCheck()) {
-          scramjetReady = true; activeWisp = wisp;
-          console.log("Scramjet proxy ready via", wisp);
-          updateWispStatus();
-          return;
-        }
-      } catch { /* try next wisp */ }
+      const t = makeTransport(wisp);
+      if (await wispHealthCheck(t)) { transport = t; activeWisp = wisp; break; }
     }
-    console.warn("Scramjet couldn't fetch on any wisp server; using /proxy fallback");
-    scramjet = null;
+    if (!transport) { console.warn("Scramjet couldn't fetch on any wisp server; using /proxy fallback"); updateWispStatus(); return; }
+
+    if (!controller) {
+      const { Controller, config } = window.$scramjetController;
+      config.scramjetPath = "/scram/scramjet.js";
+      config.wasmPath = "/scram/scramjet.wasm";
+      config.injectPath = "/controller/controller.inject.js";
+      _swReg = await registerSw();
+      controller = new Controller({ serviceworker: _swReg, transport });
+      await controller.wait();
+    } else {
+      controller.setTransport(transport);
+    }
+    scramjetReady = true;
+    console.log("Scramjet 2 proxy ready via", activeWisp);
+    // Tabs opened before the proxy was ready went through /proxy; move them over.
+    S.tabs.forEach(t => { if (t.url && t.frame && !t.sj) loadUrl(t, t.url); });
   } catch (e) {
     console.warn("Scramjet unavailable, using /proxy fallback:", e);
-    scramjet = null; scramjetReady = false;
+    scramjetReady = false;
   }
   updateWispStatus();
+}
+
+// Request inspector: a Scramjet plugin that taps each frame's fetch hooks.
+let _reqSeq = 0;
+function inspectorPlugin(frame) {
+  const P = window.$scramjet && window.$scramjet.Plugin;
+  if (!P) return;
+  const plug = new P("universe-inspector");
+  const hdrs = h => { const o = {}; try { (h || []).forEach(([k, v]) => o[k] = v); } catch {} return o; };
+  const pending = new WeakMap();
+  plug.tap(frame.hooks.fetch.request, (ctx, props) => {
+    try {
+      const id = ++_reqSeq; pending.set(ctx.request, id);
+      pushReqMsg({ kind: "req", id, url: String(props.url), method: props.init?.method || ctx.request.method,
+        destination: ctx.request.rawDestination, reqHeaders: hdrs(props.init?.headers), ts: Date.now() });
+    } catch {}
+  });
+  plug.tap(frame.hooks.fetch.preresponse, (ctx, props) => {
+    try {
+      const r = props.response, headers = hdrs(r.rawHeaders);
+      pushReqMsg({ kind: "res", id: pending.get(ctx.request) ?? null, url: r.url, status: r.status, statusText: r.statusText,
+        headers, contentType: headers["content-type"] || headers["Content-Type"] || "", ts: Date.now() });
+    } catch {}
+  });
 }
 
 function serverProxy(url) {
@@ -158,12 +196,7 @@ function serverProxy(url) {
     return location.origin + "/proxy/" + b;
   } catch { return url; }
 }
-function toProxy(url) {
-  if (scramjetReady && scramjet) {
-    try { const e = scramjet.encodeUrl(url); return /^https?:/i.test(e) ? e : location.origin + e; } catch {}
-  }
-  return serverProxy(url);
-}
+
 function resolve(v) {
   const t=(v||"").trim(); if(!t) return null;
   if(/^https?:\/\//i.test(t)) return t;
@@ -186,7 +219,16 @@ function mkFrame(tab) {
   f.setAttribute("sandbox","allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation");
   $("#viewport").appendChild(f); tab.frame=f;
 }
-function loadUrl(tab,url) { if(!tab.frame) mkFrame(tab); tab.frame.src=toProxy(url); }
+function loadUrl(tab,url) {
+  if(!tab.frame) mkFrame(tab);
+  if (scramjetReady && controller) {
+    try {
+      if (!tab.sj) { tab.sj = controller.createFrame(tab.frame); inspectorPlugin(tab.sj); }
+      tab.sj.go(url); return;
+    } catch (e) { console.warn("Scramjet navigation failed, using /proxy:", e); }
+  }
+  tab.frame.src = serverProxy(url);
+}
 function navTab(tab,url) {
   tab.url=url; tab.kind="proxy";
   try { tab.title=new URL(url).hostname.replace(/^www\./,""); } catch { tab.title=url.slice(0,28)||"Tab"; }
@@ -210,7 +252,7 @@ function renderTabsList(){
   const el=$("#tabsList"); el.innerHTML="";
   S.tabs.forEach(t=>{
     const d=document.createElement("div"); d.className="tab-item"+(t.id===S.activeId?" active":"");
-    d.innerHTML=`<span class="tab-fav">${t.kind==="newtab"?"✦":"🌐"}</span><span class="tab-title">${esc(t.title)}</span><span class="tab-close"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></span>`;
+    d.innerHTML=`<span class="tab-fav">${t.kind==="newtab"?'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>':`<img src="${esc(favicon(t.url))}" alt="" onerror="this.remove()">`}</span><span class="tab-title">${esc(t.title)}</span><span class="tab-close"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></span>`;
     d.onclick=()=>switchTab(t.id);
     d.querySelector(".tab-close").onclick=e=>{ e.stopPropagation(); closeTab(t.id); };
     el.appendChild(d);
@@ -225,22 +267,39 @@ function renderViewport(){
   if(t.kind==="newtab") mkNewTab();
 }
 
+const SHORTCUTS=[
+  ["YouTube","https://www.youtube.com"],["TikTok","https://www.tiktok.com"],["GeForce NOW","https://play.geforcenow.com"],
+  ["Roblox","https://www.roblox.com"],["Twitch","https://www.twitch.tv"],["Spotify","https://open.spotify.com"],
+  ["Instagram","https://www.instagram.com"],["Reddit","https://www.reddit.com"],["Discord","https://discord.com/app"],
+];
+// Favicons go through the server-side /proxy route so they still load on filtered networks.
+const favicon=u=>{ try{ return serverProxy("https://www.google.com/s2/favicons?sz=64&domain="+new URL(u).hostname); }catch{ return ""; } };
+function tileHtml(title,url){
+  return `<button class="tile" data-url="${esc(url)}" title="${esc(url)}"><span class="tile-icon"><img src="${esc(favicon(url))}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('b'),{textContent:${esc(JSON.stringify((title||'?')[0].toUpperCase()))}}))"></span><span class="tile-label">${esc(title)}</span></button>`;
+}
 function mkNewTab(){
   const pg=document.createElement("div"); pg.className="newtab active";
-  pg.innerHTML=`<div class="newtab-logo">Universe</div>
-    <form class="newtab-search" id="_ntf">
-      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-      <input id="_nti" placeholder="Search Google or type a URL" autocomplete="off" />
-    </form>
-    <div class="newtab-shortcuts">${S.bookmarks.slice(0,8).map(b=>`<div class="shortcut" data-url="${esc(b.url)}"><div class="shortcut-icon">${esc((b.title||b.url||"?")[0].toUpperCase())}</div><div class="shortcut-label">${esc(b.title||b.url)}</div></div>`).join("")}</div>`;
+  const marks=S.bookmarks.filter(b=>!SHORTCUTS.some(([,u])=>u===b.url)).slice(0,6);
+  pg.innerHTML=`<div class="sky"><div class="stars s1"></div><div class="stars s2"></div><div class="moon"></div><div class="shooting"></div></div>
+    <svg class="hills" viewBox="0 0 1440 220" preserveAspectRatio="none"><path class="h1" d="M0 120 C240 60 420 150 720 100 S1200 40 1440 110 V220 H0Z"/><path class="h2" d="M0 170 C300 120 520 200 860 150 S1260 120 1440 160 V220 H0Z"/></svg>
+    <div class="nt-center">
+      <div class="nt-logo">Universe</div>
+      <div class="nt-sub">browse anything, from anywhere</div>
+      <form class="nt-search" id="_ntf">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="_nti" placeholder="Search or enter URL" autocomplete="off" spellcheck="false" />
+      </form>
+      <div class="tiles">${SHORTCUTS.map(([t,u])=>tileHtml(t,u)).join("")}${marks.map(b=>tileHtml(b.title||b.url,b.url)).join("")}</div>
+    </div>`;
   $("#viewport").appendChild(pg);
   pg.querySelector("#_ntf").onsubmit=e=>{ e.preventDefault(); go(pg.querySelector("#_nti").value); };
-  pg.querySelectorAll(".shortcut").forEach(s=>s.onclick=()=>go(s.dataset.url));
-  setTimeout(()=>pg.querySelector("#_nti").focus(),80);
+  pg.querySelectorAll(".tile").forEach(s=>s.onclick=()=>go(s.dataset.url));
+  setTimeout(()=>pg.querySelector("#_nti")?.focus(),80);
 }
 
 function renderBookmarks(){
   const el=$("#bookmarksList"); el.innerHTML="";
+  $("#sidebar").classList.toggle("empty",!S.bookmarks.length);
   S.bookmarks.forEach(b=>{ const d=document.createElement("div"); d.className="bookmark-item";
     d.innerHTML=`<svg viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 7 1-5 5 1.2 6.9L12 18l-6.3 3.2L7 14.3l-5-5 7-1z"/></svg><span>${esc(b.title||b.url)}</span>`;
     d.onclick=()=>go(b.url); el.appendChild(d); });
@@ -263,7 +322,7 @@ $("#omniboxForm").onsubmit=e=>{ e.preventDefault(); go($("#omnibox").value); $("
 $("#newTabBtn").onclick=()=>mkTab(S.settings.homepage||"");
 $("#backBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.back(); }catch{} };
 $("#fwdBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.forward(); }catch{} };
-$("#reloadBtn").onclick=()=>{ const t=curTab(); if(t?.frame) t.frame.src=t.frame.src; };
+$("#reloadBtn").onclick=()=>{ const t=curTab(); if(!t?.frame) return; if(t.sj){ try{ t.sj.reload(); return; }catch{} } t.frame.src=t.frame.src; };
 $("#starBtn").onclick=()=>{
   const t=curTab(); if(!t?.url) return;
   const i=S.bookmarks.findIndex(b=>b.url===t.url);
@@ -277,8 +336,16 @@ const toggleCode=()=>{
   if(opening){ if(!_feRan) runCode(); setTimeout(()=>$("#feEditor").focus(),60); }
 };
 $("#codePanelToggle").onclick=toggleCode;
-$("#codeToggleTop").onclick=toggleCode;
 $("#closeCodePanel").onclick=toggleCode;
+
+$("#settingsBtn").onclick=()=>{ const d=$("#devtools"); if(d.classList.contains("hidden")) d.classList.remove("hidden"); setDtTab("settings"); };
+$("#fullscreenBtn").onclick=()=>{ if(document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
+async function pingLoop(){
+  const t0=performance.now();
+  try{ await fetch("/api/ping",{cache:"no-store"}); $("#pingInfo").textContent="ping: "+Math.round(performance.now()-t0)+"ms"; }
+  catch{ $("#pingInfo").textContent="ping: offline"; }
+}
+pingLoop(); setInterval(pingLoop,5000);
 
 /* ---- CLOAKERS ---- */
 const bHtml=url=>`<!DOCTYPE html><html><head><title></title><style>*{margin:0;padding:0}html,body,iframe{width:100%;height:100%;border:none;overflow:hidden}</style></head><body><iframe src="${url}" allow="fullscreen"></iframe></body></html>`;
@@ -292,7 +359,7 @@ $("#downloadBlob").onclick=()=>{ const u=resolve($("#cloakUrl2").value)||"https:
 /* ---- PALETTE ---- */
 const cmds=()=>[
   {l:"New tab",k:"Ctrl+T",r:()=>mkTab("")},{l:"Close tab",k:"Ctrl+W",r:()=>{ const t=curTab(); if(t) closeTab(t.id); }},
-  {l:"Toggle sidebar",k:"Ctrl+B",r:()=>$("#sidebar").classList.toggle("collapsed")},
+  {l:"Toggle bookmarks bar",k:"Ctrl+B",r:()=>$("#sidebar").classList.toggle("collapsed")},
   {l:"Toggle code panel",k:"Ctrl+E",r:toggleCode},{l:"Cloakers",k:"",r:()=>$("#cloakerBtn").click()},
   {l:"Customize",k:"Ctrl+,",r:openTheme},{l:"Bookmark page",k:"Ctrl+D",r:()=>$("#starBtn").click()},
   ...S.tabs.map(t=>({l:"Switch: "+t.title,k:"",r:()=>switchTab(t.id)})),
@@ -348,7 +415,8 @@ function openTheme(){
 function updateWispStatus(){
   const el=$("#wispStatus2"); if(!el) return;
   el.classList.toggle("ok",scramjetReady);
-  el.textContent=scramjetReady ? ("✓ Scramjet active — "+activeWisp) : "Server /proxy (Scramjet inactive)";
+  el.textContent=scramjetReady ? ("✓ Scramjet 2 active — "+activeWisp) : "Server /proxy (Scramjet inactive)";
+  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+(scramjetReady?"scramjet 2":"fallback");
 }
 $("#themeBtn").onclick=openTheme;
 $("#closeThemePanel").onclick=()=>$("#themePanel").classList.add("hidden");
@@ -387,9 +455,6 @@ function pushReqMsg(m){
     renderReqList();
     if(selReqId!=null){ const r=reqLog.find(x=>x.id===selReqId); if(r) renderReqDetail(r); }
   }
-}
-if("serviceWorker" in navigator){
-  navigator.serviceWorker.addEventListener("message",e=>{ const m=e.data; if(m&&(m.kind==="req"||m.kind==="res")) pushReqMsg(m); });
 }
 
 const _mClass=m=>"m-"+String(m||"GET").toLowerCase();
