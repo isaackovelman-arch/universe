@@ -1,32 +1,12 @@
 document.addEventListener("DOMContentLoaded", () => {
 "use strict";
 
-const PASSWORD = "isaac0619";
-
 const THEMES  = ["aurora","daylight","obsidian","rose"];
 const ACCENTS = [["#8a7cff","#ff8acd"],["#5bc8ff","#7dffb0"],["#ff8a5c","#ffd166"],["#ff6bdc","#8a7cff"],["#5cffc2","#5bc8ff"],["#ffd166","#ff6bdc"]];
 
 const $   = s => document.querySelector(s);
 const uid = () => Math.random().toString(36).slice(2,9);
 const esc = s => String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-
-/* ---- LOCK SCREEN ---- */
-function unlock() {
-  const val = $("#lockPassword").value;
-  if (val === PASSWORD) {
-    $("#lockScreen").style.display = "none";
-    $("#app").classList.remove("hidden");
-    bootApp();
-  } else {
-    $("#lockError").classList.remove("hidden");
-    $("#lockPassword").value = "";
-    $("#lockPassword").focus();
-  }
-}
-
-$("#lockSubmit").onclick = unlock;
-$("#lockPassword").onkeydown = e => { if (e.key === "Enter") unlock(); };
-setTimeout(() => $("#lockPassword").focus(), 100);
 
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, bookmarks:[], files:[], activeFileId:null,
@@ -641,6 +621,8 @@ $("#dlBtn").onclick=()=>{ stashCurrent(); const map={html:"text/html",css:"text/
   S.files.forEach((f,i)=>setTimeout(()=>dlFile(f.content||"",f.name.split("/").pop(),map[feExt(f.name)]||"text/plain"),i*250)); };
 $("#saveAppBtn").onclick=async()=>{ try{ const r=await fetch(location.href); const b=await r.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download="universe.html"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),120); }catch{} };
 $("#cloakCodeBtn").onclick=()=>{ const w=window.open("about:blank","_blank"); if(!w){ alert("Allow popups"); return; } w.document.open(); w.document.write(buildDoc(false)); w.document.close(); };
+
+bootApp();
 
 /* ---- KEYBOARD ---- */
 document.onkeydown=e=>{
