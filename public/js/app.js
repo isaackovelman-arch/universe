@@ -10,7 +10,7 @@ const esc = s => String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">
 
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, bookmarks:[], files:[], activeFileId:null,
-  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",transport:"epoxy",homepage:"",logLimit:200} };
+  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",transport:"epoxy",homepage:"",logLimit:200} };
 
 // Search engines for the omnibox / new-tab search. The query is appended to each URL.
 const SEARCH_ENGINES = {
@@ -92,6 +92,7 @@ async function bootApp() {
 }
 
 /* ---- PROXY (Scramjet 2.x controller when available, server /proxy fallback) ---- */
+const HEALTH_URL = "https://example.com/";
 let controller = null, scramjetReady = false, activeWisp = "", _swReg = null;
 
 function makeTransport(wisp) {
@@ -105,7 +106,7 @@ async function wispHealthCheck(transport) {
   const to = setTimeout(() => ctrl.abort(), 9000);
   try {
     if (!transport.ready) await transport.init();
-    const r = await transport.request(new URL("https://example.com/"), "GET", null, [], ctrl.signal);
+    const r = await transport.request(new URL(HEALTH_URL), "GET", null, [], ctrl.signal);
     return r.status > 0 && r.status < 500;
   } catch { return false; }
   finally { clearTimeout(to); }
@@ -117,15 +118,30 @@ async function registerSw() {
   return reg.active || navigator.serviceWorker.controller;
 }
 
-async function initScramjet() {
-  scramjetReady = false; activeWisp = "";
+/* ---- ENGINES: Scramjet 2, Ultraviolet, Rammerhead (+ /proxy last resort) ----
+ * detectEngines() works out which engines can run here; pickEngine() applies
+ * the user's choice from Settings, or the best available one in Auto mode. */
+const ENGINE_NAMES = { auto:"Auto (recommended)", scramjet:"Scramjet", uv:"Ultraviolet", rammerhead:"Rammerhead" };
+const ENGINE_LABEL = { scramjet:"scramjet 2", uv:"ultraviolet", rammerhead:"rammerhead", fallback:"fallback" };
+let avail = { scramjet:false, uv:false, rammerhead:false }, engineNow = "fallback", engineNote = "", _bareMux = null;
+
+async function withTimeout(promise, ms) {
+  let t; const to = new Promise((_, rej) => { t = setTimeout(() => rej(new Error("timeout")), ms); });
+  try { return await Promise.race([promise, to]); } finally { clearTimeout(t); }
+}
+
+async function detectEngines() {
+  avail = { scramjet:false, uv:false, rammerhead:false }; activeWisp = "";
   const ei=$("#engineInfo"); if(ei) ei.textContent="engine: connecting…";
-  if (!window.isSecureContext || !("serviceWorker" in navigator) || !window.$scramjetController) { updateWispStatus(); return; }
-  try {
+  const ws=$("#wispStatus2"); if(ws){ ws.classList.remove("ok"); ws.textContent="Detecting engines…"; }
+
+  // Rammerhead runs on the server: it only needs this server to answer.
+  const rhCheck = fetch("/newsession", { cache:"no-store" }).then(r => r.ok).catch(() => false);
+
+  const swOK = window.isSecureContext && "serviceWorker" in navigator;
+  if (swOK) {
+    // Scramjet and Ultraviolet both need a wisp server that can reach the web.
     const selfHosted = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/wisp/";
-    // Try wisp servers in order and use the first that can actually fetch. A
-    // custom server (if set) wins; self-hosted is next; the public wisp is a
-    // last resort for networks where self-hosted wisp can't reach targets.
     const candidates = [...new Set([
       S.settings.wisp && S.settings.wisp.trim(),
       selfHosted,
@@ -136,28 +152,81 @@ async function initScramjet() {
       const t = makeTransport(wisp);
       if (await wispHealthCheck(t)) { transport = t; activeWisp = wisp; break; }
     }
-    if (!transport) { console.warn("Scramjet couldn't fetch on any wisp server; using /proxy fallback"); updateWispStatus(); return; }
-
-    if (!controller) {
-      const { Controller, config } = window.$scramjetController;
-      config.scramjetPath = "/scram/scramjet.js";
-      config.wasmPath = "/scram/scramjet.wasm";
-      config.injectPath = "/controller/controller.inject.js";
-      _swReg = await registerSw();
-      controller = new Controller({ serviceworker: _swReg, transport });
-      await controller.wait();
-    } else {
-      controller.setTransport(transport);
+    if (transport) {
+      try { if (!_swReg) _swReg = await registerSw(); } catch (e) { console.warn("Service worker failed:", e); }
     }
-    scramjetReady = true;
-    console.log("Scramjet 2 proxy ready via", activeWisp);
-    // Tabs opened before the proxy was ready went through /proxy; move them over.
-    S.tabs.forEach(t => { if (t.url && t.frame && !t.sj) loadUrl(t, t.url); });
-  } catch (e) {
-    console.warn("Scramjet unavailable, using /proxy fallback:", e);
-    scramjetReady = false;
+    if (transport && _swReg) {
+      // Scramjet 2
+      try {
+        if (!window.$scramjetController) throw new Error("scramjet not loaded");
+        if (!controller) {
+          const { Controller, config } = window.$scramjetController;
+          config.scramjetPath = "/scram/scramjet.js";
+          config.wasmPath = "/scram/scramjet.wasm";
+          config.injectPath = "/controller/controller.inject.js";
+          controller = new Controller({ serviceworker: _swReg, transport });
+          await withTimeout(controller.wait(), 10000);
+        } else controller.setTransport(transport);
+        avail.scramjet = true;
+      } catch (e) { console.warn("Scramjet unavailable:", e); }
+      // Ultraviolet (bare-mux transport over the same wisp server)
+      try {
+        if (!window.BareMux || !window.__uv$config) throw new Error("ultraviolet not loaded");
+        _bareMux = _bareMux || new BareMux.BareMuxConnection("/baremux/worker.js");
+        const tpath = S.settings.transport === "libcurl" ? "/uv-libcurl/index.mjs" : "/uv-epoxy/index.mjs";
+        await withTimeout(_bareMux.setTransport(tpath, [{ wisp: activeWisp }]), 10000);
+        const r = await withTimeout(fetch(location.origin + __uv$config.prefix + __uv$config.encodeUrl(HEALTH_URL)), 10000);
+        avail.uv = r.status > 0 && r.status < 500;
+      } catch (e) { console.warn("Ultraviolet unavailable:", e); }
+    }
   }
+  avail.rammerhead = await rhCheck;
+  console.log("Engines available:", avail, activeWisp ? "via " + activeWisp : "");
+  pickEngine();
+}
+
+function pickEngine() {
+  const order = ["scramjet", "uv", "rammerhead"];
+  const want = S.settings.engine || "auto";
+  const prev = engineNow;
+  engineNote = "";
+  if (want !== "auto" && avail[want]) engineNow = want;
+  else {
+    engineNow = order.find(e => avail[e]) || "fallback";
+    if (want !== "auto") engineNote = ENGINE_NAMES[want] + " isn't working here, switched to " + (ENGINE_NAMES[engineNow] || "the /proxy fallback");
+  }
+  scramjetReady = engineNow === "scramjet";
   updateWispStatus();
+  // Reload open pages that are on a different engine than the active one.
+  S.tabs.forEach(t => { if (t.url && t.frame && t.eng !== engineNow) loadUrl(t, t.url); });
+}
+const initScramjet = detectEngines; // old name, used by "Apply & reconnect"
+
+/* Rammerhead links: /<session>/<url shuffled with the session's dictionary> */
+const RH_BASE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz~-";
+function rhShuffle(str, dict) {
+  if (!dict) return str;
+  const mod = (n, m) => ((n % m) + m) % m;
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i], idx = RH_BASE.indexOf(c);
+    if (c === "%" && str.length - i >= 3) { out += c + str[++i] + str[++i]; }
+    else if (idx === -1) out += c;
+    else out += dict[mod(idx + i, RH_BASE.length)];
+  }
+  return "_rhs" + out;
+}
+let _rhSession = null;
+async function rhUrl(url) {
+  if (!_rhSession) {
+    let id = localStorage.getItem("universe-rh-session");
+    const exists = id && (await (await fetch("/sessionexists?id=" + encodeURIComponent(id))).text()) === "exists";
+    if (!exists) { id = await (await fetch("/newsession")).text(); localStorage.setItem("universe-rh-session", id); }
+    let dict = null;
+    try { dict = await (await fetch("/api/shuffleDict?id=" + encodeURIComponent(id))).json(); } catch {}
+    _rhSession = { id, dict };
+  }
+  return location.origin + "/" + _rhSession.id + "/" + rhShuffle(url, _rhSession.dict);
 }
 
 // Request inspector: a Scramjet plugin that taps each frame's fetch hooks.
@@ -213,14 +282,18 @@ function mkFrame(tab) {
   f.setAttribute("sandbox","allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation");
   $("#viewport").appendChild(f); tab.frame=f;
 }
-function loadUrl(tab,url) {
+async function loadUrl(tab,url) {
   if(!tab.frame) mkFrame(tab);
-  if (scramjetReady && controller) {
-    try {
+  const eng = engineNow;
+  tab.eng = eng;
+  try {
+    if (eng === "scramjet" && controller) {
       if (!tab.sj) { tab.sj = controller.createFrame(tab.frame); inspectorPlugin(tab.sj); }
       tab.sj.go(url); return;
-    } catch (e) { console.warn("Scramjet navigation failed, using /proxy:", e); }
-  }
+    }
+    if (eng === "uv") { tab.frame.src = location.origin + __uv$config.prefix + __uv$config.encodeUrl(url); return; }
+    if (eng === "rammerhead") { tab.frame.src = await rhUrl(url); return; }
+  } catch (e) { console.warn(eng + " navigation failed, using /proxy:", e); tab.eng = "fallback"; }
   tab.frame.src = serverProxy(url);
 }
 function navTab(tab,url) {
@@ -316,7 +389,7 @@ $("#omniboxForm").onsubmit=e=>{ e.preventDefault(); go($("#omnibox").value); $("
 $("#newTabBtn").onclick=()=>mkTab(S.settings.homepage||"");
 $("#backBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.back(); }catch{} };
 $("#fwdBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.forward(); }catch{} };
-$("#reloadBtn").onclick=()=>{ const t=curTab(); if(!t?.frame) return; if(t.sj){ try{ t.sj.reload(); return; }catch{} } t.frame.src=t.frame.src; };
+$("#reloadBtn").onclick=()=>{ const t=curTab(); if(!t?.frame) return; if(t.sj&&t.eng==="scramjet"){ try{ t.sj.reload(); return; }catch{} } try{ t.frame.contentWindow.location.reload(); }catch{ t.frame.src=t.frame.src; } };
 $("#starBtn").onclick=()=>{
   const t=curTab(); if(!t?.url) return;
   const i=S.bookmarks.findIndex(b=>b.url===t.url);
@@ -431,10 +504,15 @@ function openTheme(){
   $("#glassRange").oninput=e=>{ S.settings.glass=+e.target.value; applyTheme(); save(); };
 }
 function updateWispStatus(){
-  const el=$("#wispStatus2"); if(!el) return;
-  el.classList.toggle("ok",scramjetReady);
-  el.textContent=scramjetReady ? ("✓ Scramjet 2 active — "+activeWisp) : "Server /proxy (Scramjet inactive)";
-  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+(scramjetReady?"scramjet 2":"fallback");
+  const ok = engineNow !== "fallback";
+  const el=$("#wispStatus2");
+  if(el){
+    el.classList.toggle("ok",ok);
+    const tick=k=>(avail[k]?"✓ ":"✕ ")+ENGINE_NAMES[k];
+    el.innerHTML=esc(ok?("Using "+ENGINE_NAMES[engineNow]+(activeWisp&&engineNow!=="rammerhead"?" via "+activeWisp:"")):"Using the basic /proxy fallback (no engine available)")+
+      "<br>"+esc([tick("scramjet"),tick("uv"),tick("rammerhead")].join("   "))+(engineNote?"<br>"+esc(engineNote):"");
+  }
+  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+ENGINE_LABEL[engineNow]+((S.settings.engine||"auto")==="auto"?" (auto)":"");
 }
 $("#themeBtn").onclick=openTheme;
 $("#closeThemePanel").onclick=()=>$("#themePanel").classList.add("hidden");
@@ -517,6 +595,8 @@ $("#reqSearch").oninput=renderReqList;
 $("#reqClear").onclick=()=>{ reqLog=[]; selReqId=null; $("#reqCount").textContent=""; renderReqList(); $("#reqDetail").innerHTML='<div class="dt-empty">Select a request to see details.</div>'; };
 
 /* settings page */
+$("#setEngine").innerHTML=Object.entries(ENGINE_NAMES).map(([k,n])=>`<option value="${k}">${esc(n)}</option>`).join("");
+$("#setEngine").onchange=e=>{ S.settings.engine=e.target.value; save(); pickEngine(); };
 $("#setSearch").innerHTML=Object.entries(SEARCH_ENGINES).map(([k,[n]])=>`<option value="${k}">${esc(n)}</option>`).join("");
 $("#setSearch").onchange=e=>{ S.settings.search=e.target.value; updatePlaceholders(); save(); };
 function updatePlaceholders(){
@@ -529,6 +609,7 @@ function fillSettings(){
   $("#setPublicWisp").checked=!!S.settings.publicWisp;
   $("#setPublicWispUrl").value=S.settings.publicWispUrl||"";
   $("#setSearch").value=S.settings.search||"google";
+  $("#setEngine").value=S.settings.engine||"auto";
   $("#setHome").value=S.settings.homepage||"";
   $("#setLogLimit").value=+S.settings.logLimit||200;
   updateWispStatus();
@@ -545,7 +626,7 @@ $("#setApply").onclick=async()=>{
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
   await initScramjet();
 };
-$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",homepage:"",logLimit:200}); save(); fillSettings(); updatePlaceholders(); };
+$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",homepage:"",logLimit:200}); save(); fillSettings(); updatePlaceholders(); pickEngine(); };
 
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};
