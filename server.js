@@ -7,6 +7,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import { server as wisp } from "@mercuryworkshop/wisp-js/server";
+import { createRammerhead, shouldRouteRh, routeRhRequest, routeRhUpgrade } from "@rubynetwork/rammerhead";
+import rhConfig from "@rubynetwork/rh/src/config.js";
+
+// Rammerhead's stock getServerInfo assumes HTTPS and dumps the whole socket to
+// the console on every request. Work out the public origin per request instead:
+// tunnels and hosts (Cloudflare, Render...) send X-Forwarded-Proto.
+rhConfig.getServerInfo = (req) => {
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() || (req.socket.encrypted ? "https" : "http");
+  const u = new URL(`${proto}://${req.headers.host || "localhost"}`);
+  const port = u.port || (proto === "https" ? 443 : 80);
+  return { hostname: u.hostname, port, crossDomainPort: port, protocol: u.protocol };
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
@@ -248,6 +260,12 @@ app.use("/scram/", express.static(path.join(mercury, "scramjet/dist"), bundleOpt
 app.use("/controller/", express.static(path.join(mercury, "scramjet-controller/dist"), bundleOpts));
 app.use("/epoxy/", express.static(path.join(mercury, "epoxy-transport/dist"), bundleOpts));
 app.use("/libcurl/", express.static(path.join(mercury, "libcurl-transport/dist"), bundleOpts));
+// Ultraviolet engine (our uv.config.js in public/uv wins over the stock one).
+app.use("/uv/", express.static(path.join(__dirname, "node_modules", "@titaniumnetwork-dev/ultraviolet/dist"), bundleOpts));
+app.use("/baremux/", express.static(path.join(mercury, "bare-mux/dist"), bundleOpts));
+// bare-mux needs the older transport builds (Scramjet 2 uses the newer ones above).
+app.use("/uv-epoxy/", express.static(path.join(__dirname, "node_modules", "epoxy-transport-bm/dist"), bundleOpts));
+app.use("/uv-libcurl/", express.static(path.join(__dirname, "node_modules", "libcurl-transport-bm/dist"), bundleOpts));
 
 // Cheap endpoint the UI pings to show latency in the status bar.
 app.get("/api/ping", (_req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
@@ -264,12 +282,22 @@ app.post("/api/state", (req, res) => {
   res.json({ ok: true });
 });
 
-const server = app.listen(PORT, () => {
-  console.log(`\n  🪐  Universe is running\n      → http://localhost:${PORT}\n`);
+// Rammerhead engine: a server-side proxy that needs no service worker or
+// WebSocket, so it keeps working where Scramjet and Ultraviolet can't start.
+const rh = createRammerhead({ logLevel: "error", reverseProxy: !!process.env.BEHIND_PROXY });
+
+const server = http.createServer((req, res) => {
+  if (shouldRouteRh(req)) routeRhRequest(rh, req, res);
+  else app(req, res);
 });
 
-// Wisp WebSocket endpoint — the transport backend Scramjet's epoxy client uses.
 server.on("upgrade", (req, socket, head) => {
+  // Wisp WebSocket endpoint: the transport backend for Scramjet and Ultraviolet.
   if (req.url.startsWith("/wisp/")) wisp.routeRequest(req, socket, head);
+  else if (shouldRouteRh(req)) routeRhUpgrade(rh, req, socket, head);
   else socket.destroy();
+});
+
+server.listen(PORT, () => {
+  console.log(`\n  🪐  Universe is running\n      → http://localhost:${PORT}\n`);
 });
