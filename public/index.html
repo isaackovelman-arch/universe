@@ -16,13 +16,11 @@
 
   <header class="chrome">
     <div class="tabstrip">
-      <button id="wsSwitch" class="ws-switch" title="Workspaces"></button>
       <div id="tabsList" class="tabs-list"></div>
       <button id="newTabBtn" class="tab-add" title="New tab (Ctrl+T)">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
       </button>
       <span class="strip-spacer"></span>
-      <button id="layoutBtn" class="icon-btn xs" title="Switch to vertical tabs"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
       <button id="fullscreenBtn" class="icon-btn xs" title="Fullscreen">
         <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
       </button>
@@ -34,12 +32,10 @@
       <form id="omniboxForm" class="omnibox">
         <svg class="omni-icon" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         <input id="omnibox" type="text" placeholder="Search or enter URL" autocomplete="off" spellcheck="false" />
-        <button type="button" id="keyBtn" class="icon-btn xs hidden" title="Saved passwords"><svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/></svg></button>
         <button type="button" id="starBtn" class="icon-btn xs" title="Bookmark (Ctrl+D)">
           <svg viewBox="0 0 24 24"><path d="m12 2 3.1 6.3 7 1-5 5 1.2 6.9L12 18l-6.3 3.2L7 14.3l-5-5 7-1z"/></svg>
         </button>
       </form>
-      <button id="splitBtn" class="icon-btn sm" title="Split view"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
     </div>
     <div id="sidebar" class="bookmarks-bar"><div id="bookmarksList" class="bookmarks-list"></div></div>
   </header>
@@ -48,35 +44,12 @@
     <div id="viewport">
       <div id="devtools" class="devtools hidden">
         <div class="dt-tabs">
-          <button class="dt-tab" data-dt="elements">Elements</button>
-          <button class="dt-tab" data-dt="console">Console</button>
           <button class="dt-tab active" data-dt="requests">Requests <span id="reqCount" class="dt-count"></span></button>
           <button class="dt-tab" data-dt="settings">Settings</button>
           <span class="dt-spacer"></span>
           <button id="dtClose" class="dt-tab dt-close">✕ Back to browser</button>
         </div>
         <div class="dt-body">
-          <!-- ELEMENTS -->
-          <div class="dt-view hidden" id="dtElements">
-            <div class="dt-req-bar">
-              <button id="elPick" class="ghost-btn" title="Pick an element on the page"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l7 17 2.5-7.5L20 10z"/></svg> Pick</button>
-              <button id="elRefresh" class="ghost-btn">Refresh</button>
-              <input id="elSearch" class="dt-search" placeholder="Find by CSS selector, e.g. .button or #main" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="dt-req-split">
-              <div class="el-tree" id="elTree"><div class="dt-empty" style="padding:14px">Open a site, then come back here.</div></div>
-              <div class="dt-req-detail" id="elDetail"><div class="dt-empty">Select an element to see its attributes and styles.</div></div>
-            </div>
-          </div>
-          <!-- CONSOLE -->
-          <div class="dt-view hidden" id="dtConsole">
-            <div class="dt-req-bar">
-              <button id="conClear" class="ghost-btn">Clear</button>
-              <span class="dt-hint" style="align-self:center">Runs in the page open in the current tab.</span>
-            </div>
-            <div class="con-log" id="conLog"></div>
-            <form class="con-input" id="conForm"><span>&rsaquo;</span><input id="conInput" autocomplete="off" spellcheck="false" placeholder="Type JavaScript and press Enter" /></form>
-          </div>
           <!-- REQUESTS -->
           <div class="dt-view" id="dtRequests">
             <div class="dt-req-bar">
@@ -94,8 +67,6 @@
               <h3>Proxy settings</h3>
               <p class="dt-sub">Update the proxy engine without a rebuild. Changes apply on reconnect.</p>
               <div class="dt-field"><label>Proxy engine</label><select id="setEngine" class="lang-select2"></select><div class="dt-hint">Auto uses the best engine that works here: Scramjet, then Ultraviolet, then Rammerhead. If the one you pick stops working, Universe switches automatically.</div></div>
-              <div class="dt-field"><label class="dt-switch"><span>Ad blocker</span><input type="checkbox" id="setAdblock" role="switch" /><span class="sw-track"><span class="sw-knob"></span></span></label><div class="dt-hint">Blocks ads, ad pop-ups and known scam/popunder networks on all three engines, and stops sites from opening pop-up windows or redirecting the whole page. Turn it off if a site breaks.</div><input id="setAdblockExtra" class="modal-input" placeholder="Extra sites to block, e.g. ads.example.com, spam.net" spellcheck="false" autocomplete="off" style="margin-top:8px" /></div>
-              <div class="dt-field"><label class="dt-switch"><span>Autofill saved passwords</span><input type="checkbox" id="setAutofill" role="switch" /><span class="sw-track"><span class="sw-knob"></span></span></label><div class="dt-hint">Fills a site's login form when the password vault is unlocked and there is one saved login for that site. Passwords never leave this browser.</div></div>
               <div class="dt-field"><label>Engine status</label><div class="wisp-status" id="wispStatus2">Detecting…</div></div>
               <div class="dt-field"><label>Wisp server</label><input id="setWisp" class="modal-input" placeholder="Leave blank for self-hosted (/wisp/)" spellcheck="false" autocomplete="off" /><div class="dt-hint">Blank = this server's <code>/wisp/</code></div></div>
               <div class="dt-field"><label>Transport</label><select id="setTransport" class="lang-select2"><option value="epoxy">Epoxy</option><option value="libcurl">Libcurl</option></select><div class="dt-hint">Client used to dispatch outbound requests over Wisp.</div></div>
@@ -118,8 +89,6 @@
       <span id="engineInfo">engine: connecting&hellip;</span>
     </div>
     <nav class="dock">
-      <button id="bookmarksBtn" class="dock-btn" title="Bookmarks"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg><span>Bookmarks</span></button>
-      <button id="passwordsBtn" class="dock-btn" title="Passwords"><svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M14 9l2 2"/></svg><span>Passwords</span></button>
       <button id="sidebarToggle" class="dock-btn" title="Requests"><svg viewBox="0 0 24 24"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg><span>Requests</span></button>
       <button id="codePanelToggle" class="dock-btn" title="Code (Ctrl+E)"><svg viewBox="0 0 24 24"><path d="M8 4 2 12l6 8M16 4l6 8-6 8"/></svg><span>Code</span></button>
       <button id="cloakerBtn" class="dock-btn" title="Cloak"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v6c0 5 4 8 9 9 5-1 9-4 9-9V7z"/></svg><span>Cloak</span></button>
@@ -201,47 +170,9 @@
         <button data-val="compact">Compact</button>
       </div>
     </div>
-    <div class="theme-section">
-      <div class="theme-label">Tab layout</div>
-      <div class="seg-ctrl" id="tabLayoutSeg">
-        <button data-val="horizontal">Top</button>
-        <button data-val="vertical">Side</button>
-      </div>
-      <label class="dt-check" style="margin-top:8px;font-size:12.5px"><input type="checkbox" id="treeTabs" /> Tree-style tabs (side layout): links opened in a new tab nest under their parent</label>
-    </div>
     <div class="theme-section"><div class="theme-label">Glass blur</div><input type="range" id="glassRange" min="0" max="100" value="60" /></div>
   </div>
 </div>
-
-<div id="bmPanel" class="overlay hidden">
-  <div class="theme-box" style="width:min(560px,94vw)">
-    <div class="theme-box-head">
-      <h3>Bookmarks</h3>
-      <button id="closeBmPanel" class="icon-btn xs"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-    </div>
-    <div class="pm-bar">
-      <input id="bmSearch" class="modal-input" placeholder="Search bookmarks" autocomplete="off" spellcheck="false" />
-      <button id="bmAddCur" class="run-btn">+ Add this page</button>
-    </div>
-    <div id="bmList" class="pm-list"></div>
-    <div class="dt-hint" style="margin-top:8px">Drag to reorder. Right-click a bookmark in the bar for more options.</div>
-  </div>
-</div>
-
-<div id="pwPanel" class="overlay hidden">
-  <div class="theme-box" style="width:min(600px,94vw)">
-    <div class="theme-box-head">
-      <h3>Passwords</h3>
-      <div style="display:flex;gap:6px;align-items:center">
-        <button id="pwLock" class="ghost-btn hidden">Lock</button>
-        <button id="closePwPanel" class="icon-btn xs"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-      </div>
-    </div>
-    <div id="pwBody"></div>
-  </div>
-</div>
-
-<div id="pwBar" class="pw-bar hidden"></div>
 
 <div id="cloakerPanel" class="overlay hidden">
   <div class="theme-box" style="width:min(480px,92vw)">
