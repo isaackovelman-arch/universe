@@ -628,6 +628,54 @@ $("#setAdblock").onchange=e=>{ S.settings.adblock=e.target.checked; save(); sync
 $("#setAdblockExtra").onchange=e=>{ S.settings.adblockExtra=e.target.value.trim(); save(); syncAdblock(); };
 $("#setSearch").innerHTML=Object.entries(SEARCH_ENGINES).map(([k,[n]])=>`<option value="${k}">${esc(n)}</option>`).join("");
 $("#setSearch").onchange=e=>{ S.settings.search=e.target.value; updatePlaceholders(); save(); };
+/* fancy dropdowns: a styled button + menu over each hidden <select> */
+const CHEV='<svg class="fsel-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+const TICK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+function fancySelect(sel){
+  if (sel._fs) return;
+  const w=document.createElement("div"); w.className="fsel"; sel.before(w); w.appendChild(sel);
+  const btn=document.createElement("button"); btn.type="button"; btn.className="fsel-btn";
+  btn.setAttribute("aria-haspopup","listbox"); btn.setAttribute("aria-expanded","false");
+  const menu=document.createElement("div"); menu.className="fsel-menu"; menu.setAttribute("role","listbox");
+  w.append(btn,menu);
+  let hl=-1;
+  const opts=()=>[...sel.options];
+  const refresh=()=>{
+    const cur=sel.options[sel.selectedIndex];
+    btn.innerHTML=`<span>${esc(cur?cur.text:"")}</span>${CHEV}`;
+    menu.innerHTML=opts().map((o,i)=>`<div class="fsel-opt${i===hl?" hl":""}" role="option" data-i="${i}" aria-selected="${o.selected}"><span>${esc(o.text)}</span>${TICK}</div>`).join("");
+  };
+  const open=()=>{
+    document.querySelectorAll(".fsel.open").forEach(x=>x!==w&&x._close());
+    hl=sel.selectedIndex; refresh();
+    const r=btn.getBoundingClientRect();
+    w.classList.toggle("up", window.innerHeight-r.bottom < Math.min(290, 40+opts().length*36) && r.top > window.innerHeight-r.bottom);
+    w.classList.add("open"); btn.setAttribute("aria-expanded","true");
+  };
+  const close=()=>{ w.classList.remove("open"); btn.setAttribute("aria-expanded","false"); };
+  const choose=i=>{
+    if (i<0||i>=sel.options.length) return;
+    const changed=sel.selectedIndex!==i;
+    sel.selectedIndex=i; close(); refresh(); btn.focus();
+    if (changed) sel.dispatchEvent(new Event("change",{bubbles:true}));
+  };
+  btn.onclick=()=>w.classList.contains("open")?close():open();
+  menu.onmousedown=e=>e.preventDefault();
+  menu.onclick=e=>{ const o=e.target.closest(".fsel-opt"); if(o) choose(+o.dataset.i); };
+  btn.onkeydown=e=>{
+    const isOpen=w.classList.contains("open"), n=sel.options.length;
+    if (e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault(); if(!isOpen){ open(); return; }
+      hl=(hl+(e.key==="ArrowDown"?1:-1)+n)%n; refresh();
+      menu.children[hl]?.scrollIntoView({block:"nearest"});
+    } else if ((e.key==="Enter"||e.key===" ")&&isOpen){ e.preventDefault(); choose(hl); }
+    else if (e.key==="Escape"&&isOpen){ e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key==="Tab") close();
+  };
+  w._close=close; sel._fs=refresh; refresh();
+}
+function refreshSelects(){ document.querySelectorAll("select.lang-select2").forEach(s=>s._fs?s._fs():fancySelect(s)); }
+document.addEventListener("mousedown",e=>{ document.querySelectorAll(".fsel.open").forEach(w=>{ if(!w.contains(e.target)) w._close(); }); });
 function updatePlaceholders(){
   const ph="Search "+engine()[0]+" or enter URL";
   $("#omnibox").placeholder=ph; const n=$("#_nti"); if(n) n.placeholder=ph;
@@ -643,6 +691,7 @@ function fillSettings(){
   $("#setAdblockExtra").value=S.settings.adblockExtra||"";
   $("#setHome").value=S.settings.homepage||"";
   $("#setLogLimit").value=+S.settings.logLimit||200;
+  refreshSelects();
   updateWispStatus();
 }
 $("#setApply").onclick=async()=>{
