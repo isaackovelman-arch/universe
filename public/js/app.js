@@ -112,6 +112,11 @@ async function bootApp() {
 const HEALTH_URL = "https://example.com/";
 let controller = null, scramjetReady = false, activeWisp = "", _swReg = null;
 
+function rawTransport(wisp) {
+  if (S.settings.transport === "libcurl") return new window.LibcurlTransport.LibcurlClient({ wisp });
+  const E = window.EpoxyTransport; return new (E.EpoxyClient || E.default)({ wisp });
+}
+
 function makeTransport(wisp) {
   // The transports keep idle connections to reuse but don't notice when the
   // site closes one (most do after 5-60s idle), and the next request on it
@@ -142,16 +147,25 @@ function makeTransport(wisp) {
   };
 }
 
-// Fetch a page through a transport directly; true if the wisp server can reach the web.
+// Fetch a page through a transport directly. Returns "" if the wisp server can
+// reach the web, otherwise the reason it can't. Tries a few sites so one
+// being down or blocked on this network doesn't take the engines with it.
+const HEALTH_URLS = [HEALTH_URL, "https://www.google.com/generate_204", "https://cloudflare.com/cdn-cgi/trace"];
 async function wispHealthCheck(transport) {
-  const ctrl = new AbortController();
-  const to = setTimeout(() => ctrl.abort(), 9000);
-  try {
-    if (!transport.ready) await transport.init();
-    const r = await transport.request(new URL(HEALTH_URL), "GET", null, [], ctrl.signal);
-    return r.status > 0 && r.status < 500;
-  } catch { return false; }
-  finally { clearTimeout(to); }
+  let why = "no reply";
+  try { if (!transport.ready) await withTimeout(transport.init(), 10000); }
+  catch (e) { return "wisp connect failed (" + (e && e.message || e) + ")"; }
+  for (const u of HEALTH_URLS) {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const r = await transport.request(new URL(u), "GET", null, [], ctrl.signal);
+      if (r.status > 0 && r.status < 500) return "";
+      why = new URL(u).host + " answered " + r.status;
+    } catch (e) { why = new URL(u).host + ": " + (ctrl.signal.aborted ? "timed out" : (e && e.message || e)); }
+    finally { clearTimeout(to); }
+  }
+  return why;
 }
 
 async function registerSw() {
@@ -166,7 +180,7 @@ async function registerSw() {
  * the user's choice from Settings, or the best available one in Auto mode. */
 const ENGINE_NAMES = { auto:"Auto (recommended)", scramjet:"Scramjet", uv:"Ultraviolet", rammerhead:"Rammerhead" };
 const ENGINE_LABEL = { scramjet:"scramjet 2", uv:"ultraviolet", rammerhead:"rammerhead", fallback:"fallback" };
-let avail = { scramjet:false, uv:false, rammerhead:false }, engineNow = "fallback", engineNote = "", _bareMux = null;
+let avail = { scramjet:false, uv:false, rammerhead:false }, engineWhy = {}, engineNow = "fallback", engineNote = "", _bareMux = null;
 
 async function withTimeout(promise, ms) {
   let t; const to = new Promise((_, rej) => { t = setTimeout(() => rej(new Error("timeout")), ms); });
@@ -174,15 +188,19 @@ async function withTimeout(promise, ms) {
 }
 
 async function detectEngines() {
-  avail = { scramjet:false, uv:false, rammerhead:false }; activeWisp = "";
+  avail = { scramjet:false, uv:false, rammerhead:false }; engineWhy = {}; activeWisp = "";
   const ei=$("#engineInfo"); if(ei) ei.textContent="engine: connecting…";
   const ws=$("#wispStatus2"); if(ws){ ws.classList.remove("ok"); ws.textContent="Detecting engines…"; }
+  const errMsg = e => String(e && e.message || e || "error").slice(0, 120);
 
-  // Rammerhead runs on the server: it only needs this server to answer.
-  const rhCheck = fetch("/newsession", { cache:"no-store" }).then(r => r.ok).catch(() => false);
+  // Rammerhead runs on the server: it only needs this server to answer. One retry
+  // covers the server still starting up.
+  const rhTry = () => fetch("/newsession", { cache:"no-store" }).then(r => r.ok).catch(() => false);
+  const rhCheck = rhTry().then(ok => ok || new Promise(r => setTimeout(r, 1500)).then(rhTry));
 
   const swOK = window.isSecureContext && "serviceWorker" in navigator;
-  if (swOK) {
+  if (!swOK) engineWhy.scramjet = engineWhy.uv = window.isSecureContext ? "service workers unavailable in this browser" : "page isn't https or localhost";
+  else {
     // Scramjet and Ultraviolet both need a wisp server that can reach the web.
     const selfHosted = (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + "/wisp/";
     const candidates = [...new Set([
@@ -190,41 +208,64 @@ async function detectEngines() {
       selfHosted,
       S.settings.publicWisp && S.settings.publicWispUrl ? S.settings.publicWispUrl.trim() : null,
     ].filter(Boolean))];
-    let transport = null;
+    const fails = [];
     for (const wisp of candidates) {
-      const t = makeTransport(wisp);
-      if (await wispHealthCheck(t)) { transport = t; activeWisp = wisp; break; }
+      // Check on a plain client: the idle wrapper is only for long-lived use.
+      const why = await wispHealthCheck(rawTransport(wisp));
+      if (!why) { activeWisp = wisp; break; }
+      fails.push(wisp.replace(/^wss?:\/\//, "") + ": " + why);
+      console.warn("Wisp check failed:", wisp, why);
     }
-    if (transport) {
-      try { if (!_swReg) _swReg = await registerSw(); } catch (e) { console.warn("Service worker failed:", e); }
+    if (!activeWisp) engineWhy.scramjet = engineWhy.uv = "no wisp server reached the web (" + fails.join("; ") + ")";
+    else {
+      try { if (!_swReg) _swReg = await withTimeout(registerSw(), 15000); }
+      catch (e) { console.warn("Service worker failed:", e); engineWhy.scramjet = engineWhy.uv = "service worker failed: " + errMsg(e); }
     }
-    if (transport && _swReg) {
-      // Scramjet 2
+    if (activeWisp && _swReg) {
+      // Scramjet 2: try the idle-refreshing transport, then a plain one.
       try {
-        if (!window.$scramjetController) throw new Error("scramjet not loaded");
-        if (!controller) {
-          const { Controller, config } = window.$scramjetController;
-          config.scramjetPath = "/scram/scramjet.js";
-          config.wasmPath = "/scram/scramjet.wasm";
-          config.injectPath = "/controller/controller.inject.js";
-          controller = new Controller({ serviceworker: _swReg, transport });
-          await withTimeout(controller.wait(), 10000);
-        } else controller.setTransport(transport);
+        if (!window.$scramjetController) throw new Error("scramjet files didn't load");
+        const { Controller, config } = window.$scramjetController;
+        config.scramjetPath = "/scram/scramjet.js";
+        config.wasmPath = "/scram/scramjet.wasm";
+        config.injectPath = "/controller/controller.inject.js";
+        let lastErr = null;
+        for (const mk of [makeTransport, rawTransport]) {
+          try {
+            const transport = mk(activeWisp);
+            if (!controller) {
+              const c = new Controller({ serviceworker: _swReg, transport });
+              await withTimeout(c.wait(), 15000);
+              controller = c;
+            } else controller.setTransport(transport);
+            lastErr = null; break;
+          } catch (e) { lastErr = e; console.warn("Scramjet attempt failed:", e); }
+        }
+        if (lastErr) throw lastErr;
         avail.scramjet = true;
-      } catch (e) { console.warn("Scramjet unavailable:", e); }
-      // Ultraviolet (bare-mux transport over the same wisp server)
+      } catch (e) { console.warn("Scramjet unavailable:", e); engineWhy.scramjet = errMsg(e); }
+      // Ultraviolet (bare-mux transport over the same wisp server). Try the
+      // idle-refreshing wrapper first, then the stock transport.
       try {
-        if (!window.BareMux || !window.__uv$config) throw new Error("ultraviolet not loaded");
+        if (!window.BareMux || !window.__uv$config) throw new Error("ultraviolet files didn't load");
         _bareMux = _bareMux || new BareMux.BareMuxConnection("/baremux/worker.js");
-        const tpath = "/js/uv-transport.mjs?t=" + (S.settings.transport === "libcurl" ? "libcurl" : "epoxy");
-        await withTimeout(_bareMux.setTransport(tpath, [{ wisp: activeWisp }]), 10000);
-        const r = await withTimeout(fetch(location.origin + __uv$config.prefix + __uv$config.encodeUrl(HEALTH_URL)), 10000);
-        avail.uv = r.status > 0 && r.status < 500;
-      } catch (e) { console.warn("Ultraviolet unavailable:", e); }
+        const lib = S.settings.transport === "libcurl" ? "libcurl" : "epoxy";
+        let lastErr = null;
+        for (const tpath of ["/js/uv-transport.mjs?t=" + lib, "/uv-" + lib + "/index.mjs"]) {
+          try {
+            await withTimeout(_bareMux.setTransport(tpath, [{ wisp: activeWisp }]), 10000);
+            const r = await withTimeout(fetch(location.origin + __uv$config.prefix + __uv$config.encodeUrl(HEALTH_URL), { cache:"no-store" }), 15000);
+            if (r.status > 0 && r.status < 500) { avail.uv = true; break; }
+            lastErr = new Error("test page answered " + r.status);
+          } catch (e) { lastErr = e; console.warn("UV attempt failed:", tpath, e); }
+        }
+        if (!avail.uv) throw lastErr || new Error("unknown");
+      } catch (e) { console.warn("Ultraviolet unavailable:", e); engineWhy.uv = errMsg(e); }
     }
   }
   avail.rammerhead = await rhCheck;
-  console.log("Engines available:", avail, activeWisp ? "via " + activeWisp : "");
+  if (!avail.rammerhead) engineWhy.rammerhead = "server didn't answer /newsession";
+  console.log("Engines available:", avail, activeWisp ? "via " + activeWisp : "", engineWhy);
   pickEngine();
 }
 
@@ -590,7 +631,7 @@ const cmds=()=>[
   {l:"Customize",k:"Ctrl+,",r:openTheme},{l:"Bookmark page",k:"Ctrl+D",r:()=>$("#starBtn").click()},
   {l:"Bookmarks manager",k:"",r:openBookmarks},{l:"Passwords",k:"",r:openPasswords},
   {l:"Split view",k:"",r:()=>$("#splitBtn").click()},{l:"Toggle vertical tabs",k:"",r:()=>$("#layoutBtn").click()},
-  {l:"Inspect elements",k:"Ctrl+Shift+I",r:()=>openDevtools("elements")},{l:"Console",k:"",r:()=>openDevtools("console")},
+  {l:"Inspect elements",k:"",r:()=>openDevtools("elements")},{l:"Console",k:"",r:()=>openDevtools("console")},
   {l:"New workspace",k:"",r:()=>newWorkspace()},
   ...S.workspaces.filter(w=>w.id!==S.activeWs).map(w=>({l:"Workspace: "+w.name,k:"",r:()=>switchWs(w.id)})),
   ...wsTabs().map(t=>({l:"Switch: "+t.title,k:"",r:()=>switchTab(t.id)})),
@@ -658,7 +699,8 @@ function updateWispStatus(){
     el.classList.toggle("ok",ok);
     const tick=k=>(avail[k]?"✓ ":"✕ ")+ENGINE_NAMES[k];
     el.innerHTML=esc(ok?("Using "+ENGINE_NAMES[engineNow]+(activeWisp&&engineNow!=="rammerhead"?" via "+activeWisp:"")):"Using the basic /proxy fallback (no engine available)")+
-      "<br>"+esc([tick("scramjet"),tick("uv"),tick("rammerhead")].join("   "))+(engineNote?"<br>"+esc(engineNote):"");
+      "<br>"+esc([tick("scramjet"),tick("uv"),tick("rammerhead")].join("   "))+(engineNote?"<br>"+esc(engineNote):"")+
+      ["scramjet","uv","rammerhead"].filter(k=>!avail[k]&&engineWhy[k]).map(k=>"<br><small>"+esc(ENGINE_NAMES[k]+": "+engineWhy[k])+"</small>").join("");
   }
   const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+ENGINE_LABEL[engineNow]+((S.settings.engine||"auto")==="auto"?" (auto)":"");
 }
@@ -1631,9 +1673,7 @@ $("#conClear").onclick=()=>{ const t=curTab(); conLog=conLog.filter(l=>l.tab!==t
 /* ---- KEYBOARD ---- */
 document.onkeydown=e=>{
   if(e.key==="Escape"){ closePal(); closeCtx(); stopPick(); ["themePanel","cloakerPanel","codePanel","bmPanel","pwPanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
-  if(e.key==="F12"){ e.preventDefault(); toggleDevtools(); return; }
   const mod=e.ctrlKey||e.metaKey; if(!mod) return; const k=e.key.toLowerCase();
-  if(e.shiftKey&&k==="i"){ e.preventDefault(); openDevtools("elements"); return; }
   const map={t:()=>mkTab(""),w:()=>{ const t=curTab(); if(t) closeTab(t.id); },l:()=>{ $("#omnibox").focus(); $("#omnibox").select(); },k:openPal,b:()=>$("#sidebar").classList.toggle("collapsed"),e:toggleCode,d:()=>$("#starBtn").click(),r:()=>$("#reloadBtn").click(),",":openTheme};
   if(map[k]){ e.preventDefault(); map[k](); return; }
   if(/^[1-9]$/.test(k)){ const t=wsTabs()[+k-1]; if(t){ e.preventDefault(); switchTab(t.id); } }
