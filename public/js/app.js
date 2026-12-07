@@ -10,7 +10,7 @@ const esc = s => String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">
 
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, bookmarks:[], files:[], activeFileId:null,
-  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",transport:"epoxy",homepage:"",logLimit:200} };
+  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",transport:"epoxy",homepage:"",logLimit:200} };
 
 // Search engines for the omnibox / new-tab search. The query is appended to each URL.
 const SEARCH_ENGINES = {
@@ -88,6 +88,7 @@ async function bootApp() {
     S.files=defaultFiles();
     S.activeFileId=S.files[0].id;
   }
+  syncAdblock();
   renderAll();
 }
 
@@ -115,6 +116,7 @@ async function wispHealthCheck(transport) {
 async function registerSw() {
   const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" });
   await navigator.serviceWorker.ready;
+  syncAdblock();
   return reg.active || navigator.serviceWorker.controller;
 }
 
@@ -275,11 +277,36 @@ function mkTab(url,o={}) {
   if (!o.silent) { S.activeId=id; renderAll(); save(); }
   return tab;
 }
+/* ad blocker: the lists live in the service worker (Scramjet, UV) and the
+   server (Rammerhead, /proxy/). Here we hand them the setting and lock pop-ups. */
+function adblockOn(){ return S.settings.adblock!==false; }
+function adblockExtra(){
+  return String(S.settings.adblockExtra||"").split(/[\s,]+/).map(h=>h.trim().toLowerCase().replace(/^https?:\/\//,"").replace(/[\/:].*$/,"")).filter(h=>/^[a-z0-9.-]+\.[a-z]{2,}$/.test(h));
+}
+function frameSandbox(){
+  // With the blocker on, sites can't open pop-up windows and can only send the
+  // whole page somewhere else when you click.
+  return adblockOn() ? "allow-scripts allow-same-origin allow-forms allow-top-navigation-by-user-activation"
+                     : "allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation";
+}
+async function syncAdblock(){
+  const on=adblockOn(), extra=adblockExtra();
+  const ck="; path=/; max-age=31536000; SameSite=Lax";
+  document.cookie="ub_ab="+(on?1:0)+ck;
+  document.cookie="ub_abx="+encodeURIComponent(extra.join(","))+ck;
+  for (const t of S.tabs) if (t.frame) t.frame.setAttribute("sandbox",frameSandbox());
+  try {
+    if (!("serviceWorker" in navigator)) return;
+    const reg=await navigator.serviceWorker.getRegistration("/");
+    const w=(reg&&(reg.active||reg.waiting||reg.installing))||navigator.serviceWorker.controller;
+    if (w) w.postMessage({type:"adblock",on,extra});
+  } catch {}
+}
 function mkFrame(tab) {
   if (tab.frame) return;
   const f=document.createElement("iframe"); f.className="view-frame";
   f.setAttribute("allow","fullscreen; clipboard-write");
-  f.setAttribute("sandbox","allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation");
+  f.setAttribute("sandbox",frameSandbox());
   $("#viewport").appendChild(f); tab.frame=f;
 }
 async function loadUrl(tab,url) {
@@ -597,6 +624,8 @@ $("#reqClear").onclick=()=>{ reqLog=[]; selReqId=null; $("#reqCount").textConten
 /* settings page */
 $("#setEngine").innerHTML=Object.entries(ENGINE_NAMES).map(([k,n])=>`<option value="${k}">${esc(n)}</option>`).join("");
 $("#setEngine").onchange=e=>{ S.settings.engine=e.target.value; save(); pickEngine(); };
+$("#setAdblock").onchange=e=>{ S.settings.adblock=e.target.checked; save(); syncAdblock(); };
+$("#setAdblockExtra").onchange=e=>{ S.settings.adblockExtra=e.target.value.trim(); save(); syncAdblock(); };
 $("#setSearch").innerHTML=Object.entries(SEARCH_ENGINES).map(([k,[n]])=>`<option value="${k}">${esc(n)}</option>`).join("");
 $("#setSearch").onchange=e=>{ S.settings.search=e.target.value; updatePlaceholders(); save(); };
 function updatePlaceholders(){
@@ -610,6 +639,8 @@ function fillSettings(){
   $("#setPublicWispUrl").value=S.settings.publicWispUrl||"";
   $("#setSearch").value=S.settings.search||"google";
   $("#setEngine").value=S.settings.engine||"auto";
+  $("#setAdblock").checked=adblockOn();
+  $("#setAdblockExtra").value=S.settings.adblockExtra||"";
   $("#setHome").value=S.settings.homepage||"";
   $("#setLogLimit").value=+S.settings.logLimit||200;
   updateWispStatus();
@@ -626,7 +657,7 @@ $("#setApply").onclick=async()=>{
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
   await initScramjet();
 };
-$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",homepage:"",logLimit:200}); save(); fillSettings(); updatePlaceholders(); pickEngine(); };
+$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",homepage:"",logLimit:200}); save(); syncAdblock(); fillSettings(); updatePlaceholders(); pickEngine(); };
 
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};

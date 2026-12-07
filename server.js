@@ -9,6 +9,8 @@ import fs from "node:fs";
 import { server as wisp } from "@mercuryworkshop/wisp-js/server";
 import { createRammerhead, shouldRouteRh, routeRhRequest, routeRhUpgrade } from "@rubynetwork/rammerhead";
 import rhConfig from "@rubynetwork/rh/src/config.js";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
 
 // Rammerhead's stock getServerInfo assumes HTTPS and dumps the whole socket to
 // the console on every request. Work out the public origin per request instead:
@@ -22,6 +24,26 @@ rhConfig.getServerInfo = (req) => {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8080;
+
+/* ───────────────────────── Ad blocker ───────────────────────── */
+// Same list the service worker uses for Scramjet and Ultraviolet. Here it
+// covers Rammerhead and the /proxy/ fallback. The page sets two cookies:
+// ub_ab=1 when blocking is on, ub_abx = extra hosts the user added.
+const AD_HOSTS = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, "public/adblock/hosts.json"), "utf8")));
+function readCookie(req, name) {
+  const m = String(req.headers.cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+}
+function adBlocked(req, host) {
+  if (readCookie(req, "ub_ab") === "0" || !host) return false;   // on unless turned off
+  const extra = (readCookie(req, "ub_abx") || "").split(",").filter(Boolean);
+  host = String(host).toLowerCase().replace(/\.$/, "");
+  for (let h = host; h; h = h.includes(".") ? h.slice(h.indexOf(".") + 1) : "") {
+    if (AD_HOSTS.has(h) || extra.includes(h)) return true;
+  }
+  return false;
+}
 
 const app = express();
 
@@ -202,6 +224,7 @@ function readBody(req) {
 /* ───────────────────────── Proxy route (before body parsers) ───────────────────────── */
 app.all(/^\/proxy\/(.+)$/, async (req, res) => {
   const targetUrl = decodeTarget(req.params[0]);
+  try { if (adBlocked(req, new URL(targetUrl).hostname)) return res.status(204).end(); } catch {}
   if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
     res.status(400).type("text/plain").end("Bad proxy target");
     return;
@@ -285,6 +308,18 @@ app.post("/api/state", (req, res) => {
 // Rammerhead engine: a server-side proxy that needs no service worker or
 // WebSocket, so it keeps working where Scramjet and Ultraviolet can't start.
 const rh = createRammerhead({ logLevel: "error", reverseProxy: !!process.env.BEHIND_PROXY });
+
+// Ad blocking for Rammerhead: a first stage in hammerhead's request pipeline.
+// By then the address is unshuffled and ctx.dest holds the real host.
+const hhStages = require("testcafe-hammerhead/lib/request-pipeline/stages.js");
+(Array.isArray(hhStages) ? hhStages : hhStages.default).unshift(function universeAdblock(ctx) {
+  if (!adBlocked(ctx.req, ctx.dest && ctx.dest.hostname)) return;
+  ctx.goToNextStage = false;
+  if (ctx.isWebSocket) { ctx.res.destroy(); return; }
+  const doc = /\bdocument|iframe\b/.test(String(ctx.req.headers["sec-fetch-dest"] || ""));
+  ctx.res.writeHead(doc ? 200 : 204, doc ? { "content-type": "text/html; charset=utf-8" } : {});
+  ctx.res.end(doc ? '<!doctype html><body style="margin:0;display:grid;place-items:center;height:100vh;font:13px system-ui;color:#888">Blocked by Universe ad blocker</body>' : undefined);
+});
 
 const server = http.createServer((req, res) => {
   if (shouldRouteRh(req)) routeRhRequest(rh, req, res);
