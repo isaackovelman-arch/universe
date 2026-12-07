@@ -294,15 +294,15 @@ app.use("/uv-libcurl/", express.static(path.join(__dirname, "node_modules", "lib
 app.get("/api/ping", (_req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 
 const dataFile = path.join(__dirname, "data", "state.json");
-fs.mkdirSync(path.dirname(dataFile), { recursive: true });
-if (!fs.existsSync(dataFile)) fs.writeFileSync(dataFile, "{}");
 
-app.get("/api/state", (_req, res) =>
-  res.json(JSON.parse(fs.readFileSync(dataFile, "utf-8")))
-);
-app.post("/api/state", (req, res) => {
-  fs.writeFileSync(dataFile, JSON.stringify(req.body ?? {}, null, 2));
-  res.json({ ok: true });
+// Saved data now lives in each visitor's browser. The old shared file is only
+// handed out once, to the server's own computer, so the owner keeps their tabs.
+// Requests through a tunnel or host carry forwarding headers and are refused.
+app.get("/api/state", (req, res) => {
+  const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+  const forwarded = req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"] || req.headers["x-real-ip"] || req.headers["forwarded"];
+  if (!local || forwarded) return res.status(404).end();
+  try { res.json(JSON.parse(fs.readFileSync(dataFile, "utf-8"))); } catch { res.status(404).end(); }
 });
 
 // Rammerhead engine: a server-side proxy that needs no service worker or

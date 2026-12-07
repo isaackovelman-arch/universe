@@ -29,13 +29,15 @@ const SEARCH_ENGINES = {
 };
 const engine = () => SEARCH_ENGINES[S.settings.search] || SEARCH_ENGINES.google;
 
+// Each person's tabs, bookmarks, settings and code files live in their own
+// browser (localStorage), so everyone using this Universe server has separate data.
+const STATE_KEY = "universe-state";
 let _st;
 function save() {
   clearTimeout(_st); _st = setTimeout(async () => {
-    try { await fetch("/api/state",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({tabs:S.tabs.map(t=>({id:t.id,title:t.title,url:t.url,kind:t.kind,ws:t.ws,parentId:t.parentId||null,collapsed:!!t.collapsed})),
+    try { localStorage.setItem(STATE_KEY, JSON.stringify({tabs:S.tabs.map(t=>({id:t.id,title:t.title,url:t.url,kind:t.kind,ws:t.ws,parentId:t.parentId||null,collapsed:!!t.collapsed})),
         activeId:S.activeId,bookmarks:S.bookmarks,files:S.files,activeFileId:S.activeFileId,settings:S.settings,
-        workspaces:S.workspaces,activeWs:S.activeWs,wsActive:S.wsActive,split:S.split})}); }catch{}
+        workspaces:S.workspaces,activeWs:S.activeWs,wsActive:S.wsActive,split:S.split})); }catch(e){ console.warn("Couldn't save Universe data:", e); }
   }, 350);
 }
 
@@ -74,7 +76,14 @@ document.getElementById("btn").addEventListener("click", () => {
 async function bootApp() {
   initScramjet();
   try {
-    const d = await (await fetch("/api/state")).json();
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(STATE_KEY)); } catch {}
+    if (!d) {
+      // One-time move of the old shared server data, offered only to the
+      // server's owner (the server answers this only on the computer it runs on).
+      try { const r = await fetch("/api/state"); if (r.ok) d = await r.json(); } catch {}
+      d = d || {};
+    }
     if (d.settings) Object.assign(S.settings, d.settings);
     if (d.bookmarks) S.bookmarks = d.bookmarks;
     if (d.files?.length) S.files = d.files;
@@ -928,7 +937,6 @@ $("#dlBtn").onclick=()=>{ stashCurrent(); const map={html:"text/html",css:"text/
 $("#saveAppBtn").onclick=()=>dlFile(buildDoc(false),"project.html","text/html");
 $("#cloakCodeBtn").onclick=()=>{ const w=window.open("about:blank","_blank"); if(!w){ uiAlert("Allow popups"); return; } w.document.open(); w.document.write(buildDoc(false)); w.document.close(); };
 
-bootApp();
 
 /* In-page dialogs. Native alert/prompt/confirm freeze the page, which breaks
    Scramjet's link to its service worker, so Universe never uses them. */
@@ -1619,4 +1627,5 @@ document.onkeydown=e=>{
   if(k==="tab"){ e.preventDefault(); const L=wsTabs(), i=L.findIndex(t=>t.id===S.activeId); switchTab(L[(e.shiftKey?(i-1+L.length):i+1)%L.length].id); }
 };
 
+bootApp();   // last, so every feature above is set up first
 });
