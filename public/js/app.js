@@ -251,14 +251,25 @@ async function detectEngines() {
         _bareMux = _bareMux || new BareMux.BareMuxConnection("/baremux/worker.js");
         const lib = S.settings.transport === "libcurl" ? "libcurl" : "epoxy";
         let lastErr = null;
-        for (const tpath of ["/js/uv-transport.mjs?t=" + lib, "/uv-" + lib + "/index.mjs"]) {
+        const other = lib === "libcurl" ? "epoxy" : "libcurl";
+        const fails = [];
+        // Stock transport first, then the idle-refresh wrapper, then the other library.
+        for (const [name, tpath] of [[lib, "/uv-" + lib + "/index.mjs"], [lib + "+refresh", "/js/uv-transport.mjs?t=" + lib], [other, "/uv-" + other + "/index.mjs"]]) {
+          let step = "connect";
           try {
             await withTimeout(_bareMux.setTransport(tpath, [{ wisp: activeWisp }]), 10000);
-            const r = await withTimeout(fetch(location.origin + __uv$config.prefix + __uv$config.encodeUrl(HEALTH_URL), { cache:"no-store" }), 15000);
-            if (r.status > 0 && r.status < 500) { avail.uv = true; break; }
-            lastErr = new Error("test page answered " + r.status);
-          } catch (e) { lastErr = e; console.warn("UV attempt failed:", tpath, e); }
+            step = "test page";
+            for (const u of HEALTH_URLS) {
+              try {
+                const r = await withTimeout(fetch(location.origin + __uv$config.prefix + __uv$config.encodeUrl(u), { cache:"no-store" }), 12000);
+                if (r.status > 0 && r.status < 500) { avail.uv = true; break; }
+              } catch {}
+            }
+            if (avail.uv) { console.log("Ultraviolet using", name); break; }
+            throw new Error("timeout");
+          } catch (e) { fails.push(name + " " + step + " " + errMsg(e)); console.warn("UV attempt failed:", tpath, step, e); }
         }
+        lastErr = new Error(fails.join("; "));
         if (!avail.uv) throw lastErr || new Error("unknown");
       } catch (e) { console.warn("Ultraviolet unavailable:", e); engineWhy.uv = errMsg(e); }
     }
