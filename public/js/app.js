@@ -202,6 +202,26 @@ function pickEngine() {
   // Reload open pages that are on a different engine than the active one.
   S.tabs.forEach(t => { if (t.url && t.frame && t.eng !== engineNow) loadUrl(t, t.url); });
 }
+// Keep Scramjet talking to the live service worker. When an updated worker
+// takes over (or a stopped one restarts), Scramjet's connection still points
+// at the old one and every page would fail; reconnect and reload those tabs.
+let _sjRelink = 0;
+function relinkScramjet(reloadTabs){
+  const w = navigator.serviceWorker && navigator.serviceWorker.controller;
+  if (w) _swReg = w;
+  syncAdblock();
+  if (!controller || !w) return;
+  try { controller.serviceWorkerController = w; controller.setupMessagePort(); }
+  catch (e) { console.warn("Scramjet reconnect failed:", e); return; }
+  if (reloadTabs && Date.now() - _sjRelink > 3000) {
+    _sjRelink = Date.now();
+    setTimeout(() => S.tabs.forEach(t => { if (t.url && t.frame && t.eng === "scramjet") loadUrl(t, t.url); }), 300);
+  }
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("controllerchange", () => relinkScramjet(true));
+window.addEventListener("message", e => {
+  if (e.origin === location.origin && e.data && e.data.universe === "sj-lost") relinkScramjet(true);
+});
 const initScramjet = detectEngines; // old name, used by "Apply & reconnect"
 
 /* Rammerhead links: /<session>/<url shuffled with the session's dictionary> */

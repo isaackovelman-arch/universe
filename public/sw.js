@@ -80,10 +80,24 @@ self.addEventListener("message", (event) => {
     c.put(AB_KEY, new Response(JSON.stringify(abState), { headers: { "content-type": "application/json" } }))));
 });
 
+// A Scramjet address this worker can't route: the page's Scramjet connection
+// belongs to an older or stopped copy of this worker. Instead of letting it
+// fall through to the server ("Cannot GET /~/sj/..."), ask Universe to
+// reconnect and reload the tab.
+function sjLostResponse() {
+  return new Response(
+    '<!doctype html><meta charset="utf-8"><body style="margin:0;display:grid;place-items:center;height:100vh;font:13px system-ui;color:#888">Reconnecting\u2026' +
+    '<script>try{parent.postMessage({universe:"sj-lost"},location.origin)}catch(e){}<\/script></body>',
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+}
+
 self.addEventListener("fetch", (event) => {
   if ($scramjetController.shouldRoute(event)) {
     event.respondWith(routeWithAdblock(event, () => $scramjetController.route(event)));
   } else if (uv.route(event)) {
     event.respondWith(routeWithAdblock(event, () => uv.fetch(event)));
+  } else if (new URL(event.request.url).pathname.startsWith("/~/sj/")) {
+    if (event.request.mode === "navigate" || event.request.destination === "iframe") event.respondWith(sjLostResponse());
+    else event.respondWith(new Response(null, { status: 503 }));
   }
 });
