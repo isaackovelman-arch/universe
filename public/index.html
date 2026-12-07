@@ -41,48 +41,13 @@
     <div id="viewport">
       <div id="devtools" class="devtools hidden">
         <div class="dt-tabs">
-          <button class="dt-tab" data-dt="elements">Elements</button>
-          <button class="dt-tab" data-dt="console">Console</button>
-          <button class="dt-tab active" data-dt="requests">Requests <span id="reqCount" class="dt-count"></span></button>
-          <button class="dt-tab" data-dt="settings">Settings</button>
+          <button class="dt-tab active" data-dt="settings">Settings</button>
           <span class="dt-spacer"></span>
           <button id="dtClose" class="dt-tab dt-close">✕ Back to browser</button>
         </div>
         <div class="dt-body">
-          <!-- ELEMENTS -->
-          <div class="dt-view hidden" id="dtElements">
-            <div class="dt-req-bar">
-              <button id="elPick" class="ghost-btn" title="Pick an element on the page"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l7 17 2.5-7.5L20 10z"/></svg> Pick</button>
-              <button id="elRefresh" class="ghost-btn">Refresh</button>
-              <input id="elSearch" class="dt-search" placeholder="Find by CSS selector, e.g. .button or #main" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="dt-req-split">
-              <div class="el-tree" id="elTree"><div class="dt-empty" style="padding:14px">Open a site, then come back here.</div></div>
-              <div class="dt-req-detail" id="elDetail"><div class="dt-empty">Select an element to see its attributes and styles.</div></div>
-            </div>
-          </div>
-          <!-- CONSOLE -->
-          <div class="dt-view hidden" id="dtConsole">
-            <div class="dt-req-bar">
-              <button id="conClear" class="ghost-btn">Clear</button>
-              <span class="dt-hint" style="align-self:center">Runs in the page open in the current tab.</span>
-            </div>
-            <div class="con-log" id="conLog"></div>
-            <form class="con-input" id="conForm"><span>&rsaquo;</span><input id="conInput" autocomplete="off" spellcheck="false" placeholder="Type JavaScript and press Enter" /></form>
-          </div>
-          <!-- REQUESTS -->
-          <div class="dt-view" id="dtRequests">
-            <div class="dt-req-bar">
-              <input id="reqSearch" class="dt-search" placeholder="Search requests" autocomplete="off" spellcheck="false" />
-              <button id="reqClear" class="ghost-btn">Clear</button>
-            </div>
-            <div class="dt-req-split">
-              <div class="dt-req-list" id="reqList"><div class="dt-empty" style="padding:14px">No requests yet — browse a site through Scramjet.</div></div>
-              <div class="dt-req-detail" id="reqDetail"><div class="dt-empty">Select a request to see details.</div></div>
-            </div>
-          </div>
           <!-- SETTINGS -->
-          <div class="dt-view hidden" id="dtSettings">
+          <div class="dt-view" id="dtSettings">
             <div class="dt-settings">
               <h3>Proxy settings</h3>
               <p class="dt-sub">Update the proxy engine without a rebuild. Changes apply on reconnect.</p>
@@ -94,7 +59,6 @@
               <div class="dt-field"><label>Search engine</label><select id="setSearch" class="lang-select2"></select><div class="dt-hint">Used when you type words instead of a URL. Applies right away. Google often shows captchas through a proxy; DuckDuckGo or Brave usually don't.</div></div>
               <div class="dt-field"><label class="dt-check"><input type="checkbox" id="setPublicWisp" /> Use a public wisp server as a last-resort fallback</label><input id="setPublicWispUrl" class="modal-input" placeholder="wss://your-public-wisp/" spellcheck="false" autocomplete="off" /><div class="dt-hint">Only tried if your own server's <code>/wisp/</code> can't reach the web.</div></div>
               <div class="dt-field"><label>Home page URL</label><input id="setHome" class="modal-input" placeholder="https://www.google.com" spellcheck="false" autocomplete="off" /><div class="dt-hint">Opened when you create a new tab. Blank = the new-tab page.</div></div>
-              <div class="dt-field"><label>Request log limit</label><input id="setLogLimit" class="modal-input" type="number" min="10" max="1000" /><div class="dt-hint">Maximum number of captured requests kept in memory.</div></div>
               <div class="dt-actions"><button id="setApply" class="run-btn">Apply &amp; reconnect</button><button id="setReset" class="ghost-btn">Reset defaults</button></div>
             </div>
           </div>
@@ -110,7 +74,6 @@
       <span id="engineInfo">engine: connecting&hellip;</span>
     </div>
     <nav class="dock">
-      <button id="sidebarToggle" class="dock-btn" title="Requests"><svg viewBox="0 0 24 24"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg><span>Requests</span></button>
       <button id="codePanelToggle" class="dock-btn" title="Code (Ctrl+E)"><svg viewBox="0 0 24 24"><path d="M8 4 2 12l6 8M16 4l6 8-6 8"/></svg><span>Code</span></button>
       <button id="cloakerBtn" class="dock-btn" title="Cloak"><svg viewBox="0 0 24 24"><path d="M12 2 3 7v6c0 5 4 8 9 9 5-1 9-4 9-9V7z"/></svg><span>Cloak</span></button>
       <button id="themeBtn" class="dock-btn" title="Theme (Ctrl+,)"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-4-4 4 4 0 0 1-4-4 4 4 0 0 1-2-2Z"/></svg><span>Theme</span></button>

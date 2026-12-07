@@ -10,7 +10,7 @@ const esc = s => String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">
 
 /* ---- STATE ---- */
 const S = { tabs:[], activeId:null, files:[], activeFileId:null,
-  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",tabLayout:"horizontal",treeTabs:true,transport:"epoxy",homepage:"",logLimit:200} };
+  settings:{theme:"aurora",accent:"#8a7cff",accent2:"#ff8acd",style:"full",glass:60,wisp:"",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",tabLayout:"horizontal",treeTabs:true,transport:"epoxy",homepage:""} };
 
 // Search engines for the omnibox / new-tab search. The query is appended to each URL.
 const SEARCH_ENGINES = {
@@ -338,30 +338,6 @@ async function rhUrl(url) {
   return location.origin + "/" + _rhSession.id + "/" + rhShuffle(url, _rhSession.dict);
 }
 
-// Request inspector: a Scramjet plugin that taps each frame's fetch hooks.
-let _reqSeq = 0;
-function inspectorPlugin(frame) {
-  const P = window.$scramjet && window.$scramjet.Plugin;
-  if (!P) return;
-  const plug = new P("universe-inspector");
-  const hdrs = h => { const o = {}; try { (h || []).forEach(([k, v]) => o[k] = v); } catch {} return o; };
-  const pending = new WeakMap();
-  plug.tap(frame.hooks.fetch.request, (ctx, props) => {
-    try {
-      const id = ++_reqSeq; pending.set(ctx.request, id);
-      pushReqMsg({ kind: "req", id, url: String(props.url), method: props.init?.method || ctx.request.method,
-        destination: ctx.request.rawDestination, reqHeaders: hdrs(props.init?.headers), ts: Date.now() });
-    } catch {}
-  });
-  plug.tap(frame.hooks.fetch.preresponse, (ctx, props) => {
-    try {
-      const r = props.response, headers = hdrs(r.rawHeaders);
-      pushReqMsg({ kind: "res", id: pending.get(ctx.request) ?? null, url: r.url, status: r.status, statusText: r.statusText,
-        headers, contentType: headers["content-type"] || headers["Content-Type"] || "", ts: Date.now() });
-    } catch {}
-  });
-}
-
 function serverProxy(url) {
   try {
     const b = btoa(unescape(encodeURIComponent(url))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=/g,"");
@@ -429,7 +405,7 @@ async function loadUrl(tab,url) {
   tab.eng = eng;
   try {
     if (eng === "scramjet" && controller) {
-      if (!tab.sj) { tab.sj = controller.createFrame(tab.frame); inspectorPlugin(tab.sj); }
+      if (!tab.sj) { tab.sj = controller.createFrame(tab.frame); }
       tab.sj.go(url); return;
     }
     if (eng === "uv") { tab.frame.src = location.origin + __uv$config.prefix + __uv$config.encodeUrl(url); return; }
@@ -537,7 +513,6 @@ $("#newTabBtn").onclick=()=>mkTab(S.settings.homepage||"");
 $("#backBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.back(); }catch{} };
 $("#fwdBtn").onclick=()=>{ try{ curTab()?.frame?.contentWindow?.history.forward(); }catch{} };
 $("#reloadBtn").onclick=()=>{ const t=curTab(); if(!t?.frame) return; if(t.sj&&t.eng==="scramjet"){ try{ t.sj.reload(); return; }catch{} } try{ t.frame.contentWindow.location.reload(); }catch{ t.frame.src=t.frame.src; } };
-$("#sidebarToggle").onclick=()=>toggleDevtools();
 const toggleCode=()=>{
   const p=$("#codePanel"), opening=p.classList.contains("hidden");
   p.classList.toggle("hidden");
@@ -546,7 +521,7 @@ const toggleCode=()=>{
 $("#codePanelToggle").onclick=toggleCode;
 $("#closeCodePanel").onclick=toggleCode;
 
-$("#settingsBtn").onclick=()=>{ const d=$("#devtools"); if(d.classList.contains("hidden")) d.classList.remove("hidden"); setDtTab("settings"); };
+$("#settingsBtn").onclick=openSettings;
 $("#fullscreenBtn").onclick=()=>{ if(document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
 async function pingLoop(){
   const t0=performance.now();
@@ -636,87 +611,11 @@ function updateWispStatus(){
 $("#themeBtn").onclick=openTheme;
 $("#closeThemePanel").onclick=()=>$("#themePanel").classList.add("hidden");
 
-/* ---- DEVTOOLS: Requests + Settings (Scramjet-style) ---- */
-let reqLog=[], dtTab="requests", selReqId=null;
+/* ---- SETTINGS PANEL ---- */
+function openSettings(){ $("#devtools").classList.remove("hidden"); fillSettings(); }
+$("#dtClose").onclick=()=>$("#devtools").classList.add("hidden");
 
-function toggleDevtools(){
-  const d=$("#devtools"), opening=d.classList.contains("hidden");
-  d.classList.toggle("hidden");
-  if(opening) setDtTab(dtTab);
-}
-function setDtTab(t){
-  dtTab=t;
-  document.querySelectorAll(".dt-tab[data-dt]").forEach(b=>b.classList.toggle("active",b.dataset.dt===t));
-  $("#dtRequests").classList.toggle("hidden",t!=="requests");
-  $("#dtSettings").classList.toggle("hidden",t!=="settings");
-  $("#dtElements").classList.toggle("hidden",t!=="elements");
-  $("#dtConsole").classList.toggle("hidden",t!=="console");
-  if(t!=="elements") stopPick();
-  if(t==="elements") renderElTree();
-  if(t==="console") renderConsole();
-  if(t==="requests") renderReqList();
-  if(t==="settings") fillSettings();
-}
-document.querySelectorAll(".dt-tab[data-dt]").forEach(b=>b.onclick=()=>setDtTab(b.dataset.dt));
-$("#dtClose").onclick=()=>{ $("#devtools").classList.add("hidden"); stopPick(); clearHighlight(); };
 
-/* request capture (messages from the Scramjet service worker) */
-function pushReqMsg(m){
-  if(m.kind==="req"){
-    reqLog.push({id:m.id,url:m.url,method:m.method,destination:m.destination,reqHeaders:m.reqHeaders,ts:m.ts,status:null});
-    const lim=+S.settings.logLimit||200; if(reqLog.length>lim) reqLog=reqLog.slice(-lim);
-  } else if(m.kind==="res"){
-    const r = m.id!=null ? reqLog.find(x=>x.id===m.id)
-                         : [...reqLog].reverse().find(x=>x.url===m.url && x.status==null);
-    if(r){ r.status=m.status; r.statusText=m.statusText; r.resHeaders=m.headers; r.contentType=m.contentType; r.dur=Math.max(0,m.ts-r.ts); }
-  }
-  const c=$("#reqCount"); if(c) c.textContent=reqLog.length?("("+reqLog.length+")"):"";
-  if(!$("#devtools").classList.contains("hidden") && dtTab==="requests"){
-    renderReqList();
-    if(selReqId!=null){ const r=reqLog.find(x=>x.id===selReqId); if(r) renderReqDetail(r); }
-  }
-}
-
-const _mClass=m=>"m-"+String(m||"GET").toLowerCase();
-const _sClass=s=> s==null?"s-pending":(s<300?"s-ok":(s<400?"s-redir":"s-err"));
-function _reqFiltered(){ const q=($("#reqSearch").value||"").toLowerCase().trim(); return q?reqLog.filter(r=>r.url.toLowerCase().includes(q)):reqLog; }
-function renderReqList(){
-  const list=$("#reqList"); if(!list) return;
-  const items=_reqFiltered().slice().reverse();
-  if(!items.length){ list.innerHTML='<div class="dt-empty" style="padding:14px">No requests yet — browse a site through Scramjet.</div>'; return; }
-  list.innerHTML="";
-  items.forEach(r=>{
-    const d=document.createElement("div"); d.className="req-row"+(r.id===selReqId?" active":"");
-    const short=r.url.replace(/^https?:\/\//,"");
-    d.innerHTML=`<div class="req-line1"><span class="req-method ${_mClass(r.method)}">${esc(r.method||"GET")}</span><span class="req-url">${esc(short)}</span></div>`+
-      `<div class="req-line2"><span class="req-status ${_sClass(r.status)}">${r.status==null?"…":r.status}</span>`+
-      `${r.dur!=null?`<span class="req-dur">${r.dur}ms</span>`:""}`+
-      `${r.contentType?`<span class="req-ct">${esc(r.contentType.split(";")[0])}</span>`:""}</div>`;
-    d.onclick=()=>{ selReqId=r.id; renderReqList(); renderReqDetail(r); };
-    list.appendChild(d);
-  });
-}
-function _kv(obj){
-  if(!obj||!Object.keys(obj).length) return '<div class="dt-empty">none</div>';
-  return '<div class="kv">'+Object.entries(obj).map(([k,v])=>`<div class="kv-k">${esc(k)}</div><div class="kv-v break">${esc(String(v))}</div>`).join("")+'</div>';
-}
-function renderReqDetail(r){
-  const el=$("#reqDetail"); if(!el) return;
-  el.innerHTML=
-    `<div class="dt-sec-title">General</div>`+
-    `<div class="kv">`+
-    `<div class="kv-k">Request URL</div><div class="kv-v break">${esc(r.url)}</div>`+
-    `<div class="kv-k">Method</div><div class="kv-v">${esc(r.method||"GET")}</div>`+
-    `<div class="kv-k">Status</div><div class="kv-v">${r.status==null?"pending":esc(r.status+" "+(r.statusText||""))}</div>`+
-    `<div class="kv-k">Duration</div><div class="kv-v">${r.dur!=null?r.dur+"ms":"—"}</div>`+
-    `<div class="kv-k">Destination</div><div class="kv-v">${esc(r.destination||"unknown")}</div>`+
-    `<div class="kv-k">Content Type</div><div class="kv-v">${esc(r.contentType||"—")}</div>`+
-    `</div>`+
-    `<div class="dt-sec-title">Response Headers</div>${_kv(r.resHeaders)}`+
-    `<div class="dt-sec-title">Request Headers</div>${_kv(r.reqHeaders)}`;
-}
-$("#reqSearch").oninput=renderReqList;
-$("#reqClear").onclick=()=>{ reqLog=[]; selReqId=null; $("#reqCount").textContent=""; renderReqList(); $("#reqDetail").innerHTML='<div class="dt-empty">Select a request to see details.</div>'; };
 
 /* settings page */
 $("#setEngine").innerHTML=Object.entries(ENGINE_NAMES).map(([k,n])=>`<option value="${k}">${esc(n)}</option>`).join("");
@@ -787,7 +686,6 @@ function fillSettings(){
   $("#setAdblock").checked=adblockOn();
   $("#setAdblockExtra").value=S.settings.adblockExtra||"";
   $("#setHome").value=S.settings.homepage||"";
-  $("#setLogLimit").value=+S.settings.logLimit||200;
   refreshSelects();
   updateWispStatus();
 }
@@ -798,12 +696,11 @@ $("#setApply").onclick=async()=>{
   S.settings.publicWispUrl=$("#setPublicWispUrl").value.trim();
   S.settings.search=$("#setSearch").value; updatePlaceholders();
   S.settings.homepage=$("#setHome").value.trim();
-  S.settings.logLimit=Math.max(10,Math.min(1000,+$("#setLogLimit").value||200));
   save();
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
   await initScramjet();
 };
-$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",homepage:"",logLimit:200}); save(); syncAdblock(); fillSettings(); updatePlaceholders(); pickEngine(); };
+$("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",homepage:""}); save(); syncAdblock(); fillSettings(); updatePlaceholders(); pickEngine(); };
 
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};
@@ -1025,7 +922,6 @@ function onFrameLoad(tab){
   hookFrame(tab,doc);
   if(tab.id===S.activeId){ $("#omnibox").value=tab.url||"" }
   renderTabsList(); save();
-  if(!$("#devtools").classList.contains("hidden")&&tab.id===S.activeId&&dtTab==="elements") setTimeout(renderElTree,300);
 }
 function hookFrame(tab,doc){
   if(doc.__universeHooked) return; doc.__universeHooked=true;
@@ -1042,176 +938,11 @@ function hookFrame(tab,doc){
   };
   doc.addEventListener("click",linkOpen,true);
   doc.addEventListener("auxclick",linkOpen,true);
-  // Console capture
-  try{
-    ["log","info","warn","error","debug"].forEach(k=>{ const orig=win.console[k];
-      win.console[k]=function(...a){ conPush(tab,k,a); return orig.apply(this,a); }; });
-    win.addEventListener("error",e=>conPush(tab,"error",[e.message+(e.filename?"  ("+e.filename.split("/").pop()+":"+e.lineno+")":"")]));
-    win.addEventListener("unhandledrejection",e=>conPush(tab,"error",["Uncaught (in promise) "+(e.reason&&e.reason.message||e.reason)]));
-  }catch{}
 }
-
-async function copyText(s,btn){ try{ await navigator.clipboard.writeText(s); }catch{ const ta=document.createElement("textarea"); ta.value=s; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
-  if(btn){ const o=btn.textContent; btn.textContent="✓"; setTimeout(()=>btn.textContent=o,900); } }
-/* ---- DEVTOOLS: Elements inspector + Console ---- */
-function openDevtools(tab){ $("#devtools").classList.remove("hidden"); setDtTab(tab); }
-const frameDoc=()=>{ const t=curTab(); try{ return t?.frame&&t.kind!=="newtab"?t.frame.contentDocument:null; }catch{ return null; } };
-let elSel=null, elOpen=new WeakSet(), _hl=null, _picking=false;
-function nodeLabel(n){
-  if(n.nodeType===3) return `<span class="el-text">"${esc(n.textContent.trim().slice(0,80))}${n.textContent.trim().length>80?"…":""}"</span>`;
-  if(n.nodeType===8) return `<span class="el-cmt">&lt;!--${esc(n.textContent.slice(0,60))}--&gt;</span>`;
-  const attrs=elAttrs(n).slice(0,8).map(a=>{ const v=String(a.value??""); return ` <span class="el-an">${esc(a.name)}</span>${v!==""?`=<span class="el-av">"${esc(v.slice(0,70))}${v.length>70?"…":""}"</span>`:""}`; }).join("");
-  return `<span class="el-tag">&lt;${esc(n.tagName.toLowerCase())}</span>${attrs}<span class="el-tag">&gt;</span>`;
-}
-const elAttrs=n=>[...n.attributes].filter(a=>!/^(scramjet|data-scramjet|__uv|data-hammerhead|hammerhead)/i.test(a.name));
-const elKids=n=>[...n.childNodes].filter(c=>c.nodeType===1||(c.nodeType===3&&c.textContent.trim())||c.nodeType===8);
-function renderElTree(){
-  const box=$("#elTree"), doc=frameDoc();
-  if(!doc||!doc.documentElement){ box.innerHTML='<div class="dt-empty" style="padding:14px">Open a site in this tab to inspect it.</div>'; return; }
-  if(!elOpen.has(doc.documentElement)){ elOpen.add(doc.documentElement); if(doc.body) elOpen.add(doc.body); }
-  box.innerHTML="";
-  const ul=document.createElement("div");
-  const add=(n,depth,parent)=>{
-    const row=document.createElement("div"); row.className="el-row"+(n===elSel?" sel":""); row.style.paddingLeft=(6+depth*14)+"px";
-    const kids=n.nodeType===1?elKids(n):[];
-    const open=elOpen.has(n);
-    row.innerHTML=(kids.length?`<span class="el-tw${open?" open":""}">▸</span>`:'<span class="el-tw"></span>')+nodeLabel(n)+(kids.length&&!open?'<span class="el-more">…</span>':"");
-    row._node=n; parent.appendChild(row);
-    if(kids.length&&open){ if(kids.length>300) kids.length=300; kids.forEach(k=>add(k,depth+1,parent));
-      const close=document.createElement("div"); close.className="el-row el-close"; close.style.paddingLeft=(6+depth*14+14)+"px"; close.innerHTML=`<span class="el-tag">&lt;/${esc(n.tagName.toLowerCase())}&gt;</span>`; parent.appendChild(close); }
-  };
-  add(doc.documentElement,0,ul);
-  box.appendChild(ul);
-  box.querySelector(".el-row.sel")?.scrollIntoView({block:"nearest"});
-}
-$("#elTree").onclick=e=>{
-  const row=e.target.closest(".el-row"); if(!row||!row._node) return;
-  const n=row._node;
-  if(e.target.classList.contains("el-tw")&&n.nodeType===1){ elOpen.has(n)?elOpen.delete(n):elOpen.add(n); renderElTree(); return; }
-  selectEl(n);
-};
-$("#elTree").onmouseover=e=>{ const row=e.target.closest(".el-row"); if(row&&row._node&&row._node.nodeType===1) highlight(row._node); };
-$("#elTree").onmouseleave=()=>clearHighlight();
-function selectEl(n,reveal){
-  elSel=n;
-  if(reveal) for(let p=n.parentNode;p&&p.nodeType===1;p=p.parentNode) elOpen.add(p);
-  renderElTree(); renderElDetail();
-  try{ curTab().frame.contentWindow.$0=n; }catch{}
-}
-function renderElDetail(){
-  const n=elSel, box=$("#elDetail");
-  if(!n||n.nodeType!==1){ box.innerHTML=n?`<div class="dt-section"><pre class="el-pre">${esc(n.textContent)}</pre></div>`:'<div class="dt-empty">Select an element to see its attributes and styles.</div>'; return; }
-  const w=n.ownerDocument.defaultView, cs=w.getComputedStyle(n), r=n.getBoundingClientRect();
-  const KEYS=["display","position","width","height","margin","padding","color","background-color","font-family","font-size","font-weight","line-height","border","border-radius","z-index","opacity","overflow","flex-direction","justify-content","align-items","gap","grid-template-columns","transform","cursor"];
-  box.innerHTML=`
-    <div class="dt-section"><div class="dt-sec-title">${esc(n.tagName.toLowerCase())}${n.id?"#"+esc(n.id):""}${[...n.classList].slice(0,4).map(c=>"."+esc(c)).join("")} <span class="dt-hint">${Math.round(r.width)} × ${Math.round(r.height)}</span></div>
-      <div class="el-acts"><button class="ghost-btn" data-a="sel">Copy selector</button><button class="ghost-btn" data-a="html">Copy HTML</button><button class="ghost-btn" data-a="hide">Hide element</button><button class="ghost-btn" data-a="del">Delete element</button><button class="ghost-btn" data-a="con">Use in console ($0)</button></div></div>
-    <div class="dt-section"><div class="dt-sec-title">Attributes <button class="pm-btn" data-a="addattr" title="Add attribute">+</button></div>
-      <div class="el-attrs">${elAttrs(n).map(a=>`<div class="el-attr"><span class="el-an">${esc(a.name)}</span><input value="${esc(String(a.value??""))}" data-attr="${esc(a.name)}" spellcheck="false"></div>`).join("")||'<div class="dt-hint">No attributes</div>'}</div></div>
-    <div class="dt-section"><div class="dt-sec-title">Inline style</div><textarea class="el-style" spellcheck="false" placeholder="color: red; padding: 8px;">${esc(n.getAttribute("style")||"")}</textarea></div>
-    <div class="dt-section"><div class="dt-sec-title">Computed styles</div><div class="el-computed">${KEYS.map(k=>`<div><span>${k}</span><b>${esc(cs.getPropertyValue(k))}</b></div>`).join("")}</div></div>`;
-  box.querySelectorAll("[data-attr]").forEach(inp=>inp.onchange=()=>{ try{ n.setAttribute(inp.dataset.attr,inp.value); renderElTree(); }catch{} });
-  box.querySelector(".el-style").oninput=e=>n.setAttribute("style",e.target.value);
-  box.querySelector('[data-a=addattr]').onclick=async()=>{ const k=await uiPrompt("Attribute name","","e.g. title"); if(!k) return; const v=await uiPrompt("Value for "+k.trim(),"",""); if(v===null) return; try{ n.setAttribute(k.trim(),v); renderElTree(); renderElDetail(); }catch(err){ uiAlert("Can't add that attribute",err.message); } };
-  box.querySelector('[data-a=sel]').onclick=e=>copyText(cssPath(n),e.currentTarget);
-  box.querySelector('[data-a=html]').onclick=e=>copyText(n.outerHTML,e.currentTarget);
-  box.querySelector('[data-a=hide]').onclick=()=>{ n.style.setProperty("display","none","important"); renderElDetail(); };
-  box.querySelector('[data-a=del]').onclick=()=>{ const p=n.parentElement; n.remove(); clearHighlight(); elSel=p; renderElTree(); renderElDetail(); };
-  box.querySelector('[data-a=con]').onclick=()=>{ openDevtools("console"); $("#conInput").value="$0"; $("#conInput").focus(); };
-}
-function cssPath(n){
-  const parts=[];
-  for(;n&&n.nodeType===1&&n.tagName!=="HTML";n=n.parentElement){
-    if(n.id){ parts.unshift("#"+CSS.escape(n.id)); break; }
-    let s=n.tagName.toLowerCase(); const p=n.parentElement;
-    if(p){ const same=[...p.children].filter(c=>c.tagName===n.tagName); if(same.length>1) s+=`:nth-of-type(${same.indexOf(n)+1})`; }
-    parts.unshift(s);
-  }
-  return parts.join(" > ")||"html";
-}
-function highlight(n){
-  const doc=n.ownerDocument; clearHighlight();
-  try{ const r=n.getBoundingClientRect(), d=doc.createElement("div");
-    d.setAttribute("data-universe-hl","");
-    d.style.cssText=`position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;background:rgba(111,168,220,.35);outline:1px solid #6fa8dc;pointer-events:none;z-index:2147483647`;
-    const tag=doc.createElement("span"); tag.textContent=`${n.tagName.toLowerCase()}${n.id?"#"+n.id:""}  ${Math.round(r.width)}×${Math.round(r.height)}`;
-    tag.style.cssText=`position:absolute;left:0;${r.top>22?"top:-20px":"bottom:-20px"};font:11px/18px monospace;background:#222;color:#fff;padding:0 6px;border-radius:3px;white-space:nowrap`;
-    d.appendChild(tag); doc.documentElement.appendChild(d); _hl=d; }catch{}
-}
-function clearHighlight(){ try{ _hl&&_hl.remove(); }catch{} _hl=null; }
-let _pickDoc=null, _pickFns=null;
-function stopPick(){
-  if(!_picking) return; _picking=false; $("#elPick")?.classList.remove("on");
-  try{ _pickDoc.removeEventListener("mouseover",_pickFns.over,true); _pickDoc.removeEventListener("click",_pickFns.click,true); }catch{}
-  clearHighlight();
-}
-$("#elPick").onclick=()=>{
-  if(_picking) return stopPick();
-  const doc=frameDoc(); if(!doc) return;
-  _picking=true; _pickDoc=doc; $("#elPick").classList.add("on");
-  _pickFns={ over:e=>{ if(e.target.nodeType===1&&!e.target.hasAttribute("data-universe-hl")) highlight(e.target); },
-             click:e=>{ e.preventDefault(); e.stopPropagation(); const n=e.target; stopPick(); $("#devtools").classList.remove("hidden"); selectEl(n,true); } };
-  doc.addEventListener("mouseover",_pickFns.over,true); doc.addEventListener("click",_pickFns.click,true);
-  $("#devtools").classList.add("hidden");   // get out of the way so you can click the page
-};
-$("#elRefresh").onclick=()=>{ renderElTree(); renderElDetail(); };
-$("#elSearch").onkeydown=e=>{
-  if(e.key!=="Enter") return; const doc=frameDoc(); if(!doc) return;
-  try{ const n=doc.querySelector(e.target.value); if(n){ selectEl(n,true); highlight(n); setTimeout(clearHighlight,1200); } else e.target.classList.add("bad"); }catch{ e.target.classList.add("bad"); }
-  setTimeout(()=>e.target.classList.remove("bad"),800);
-};
-
-/* console */
-let conLog=[];
-function fmtVal(v,depth=0){
-  try{
-    if(v===null) return "null"; if(v===undefined) return "undefined";
-    const t=typeof v;
-    if(t==="string") return depth?JSON.stringify(v):v;
-    if(t==="number"||t==="boolean"||t==="bigint") return String(v);
-    if(t==="function") return "ƒ "+(v.name||"anonymous")+"()";
-    if(t==="symbol") return v.toString();
-    if(v.nodeType===1) return "<"+v.tagName.toLowerCase()+(v.id?"#"+v.id:"")+(v.className&&typeof v.className==="string"?"."+v.className.trim().split(/\s+/).join("."):"")+">";
-    if(v.nodeType) return v.nodeName;
-    if(typeof v.message==="string"&&typeof v.name==="string"&&"stack" in v) return v.name+": "+v.message;
-    if(depth>1) return Array.isArray(v)?`Array(${v.length})`:"{…}";
-    if(Array.isArray(v)) return "["+v.slice(0,50).map(x=>fmtVal(x,depth+1)).join(", ")+(v.length>50?", …":"")+"]";
-    const ks=Object.keys(v).slice(0,30);
-    return (v.constructor&&v.constructor.name&&v.constructor.name!=="Object"?v.constructor.name+" ":"")+"{"+ks.map(k=>k+": "+fmtVal(v[k],depth+1)).join(", ")+(Object.keys(v).length>30?", …":"")+"}";
-  }catch{ return String(v); }
-}
-function conPush(tab,kind,args){
-  conLog.push({tab:tab.id,kind,text:args.map(a=>fmtVal(a)).join(" "),ts:Date.now()});
-  if(conLog.length>500) conLog=conLog.slice(-500);
-  if(!$("#devtools").classList.contains("hidden")&&dtTab==="console"&&tab.id===S.activeId) renderConsole();
-}
-function renderConsole(){
-  const box=$("#conLog"), t=curTab();
-  const rows=conLog.filter(l=>l.tab===t?.id);
-  box.innerHTML=rows.length?rows.map(l=>`<div class="con-line con-${l.kind}">${esc(l.text)}</div>`).join(""):'<div class="dt-empty" style="padding:14px">Messages from the page in this tab show up here.</div>';
-  box.scrollTop=box.scrollHeight;
-}
-const conHist=[]; let conHi=0;
-$("#conForm").onsubmit=e=>{
-  e.preventDefault(); const t=curTab(), code=$("#conInput").value; if(!code.trim()) return;
-  conHist.push(code); conHi=conHist.length; $("#conInput").value="";
-  conLog.push({tab:t?.id,kind:"in",text:code,ts:Date.now()});
-  let w=null; try{ w=t?.frame&&t.kind!=="newtab"?t.frame.contentWindow:null; w&&w.document; }catch{ w=null; }
-  if(!w){ conLog.push({tab:t?.id,kind:"error",text:"No page open in this tab.",ts:Date.now()}); return renderConsole(); }
-  try{ const r=w.eval(code); conLog.push({tab:t.id,kind:"out",text:fmtVal(r,1),ts:Date.now()});
-    if(r&&typeof r.then==="function") r.then(v=>conPush(t,"out",["Promise resolved: "+fmtVal(v,1)]),err=>conPush(t,"error",["Promise rejected: "+fmtVal(err)])); }
-  catch(err){ conLog.push({tab:t.id,kind:"error",text:fmtVal(err),ts:Date.now()}); }
-  renderConsole();
-};
-$("#conInput").onkeydown=e=>{
-  if(e.key==="ArrowUp"&&conHi>0){ e.preventDefault(); $("#conInput").value=conHist[--conHi]; }
-  if(e.key==="ArrowDown"){ e.preventDefault(); conHi=Math.min(conHist.length,conHi+1); $("#conInput").value=conHist[conHi]||""; }
-};
-$("#conClear").onclick=()=>{ const t=curTab(); conLog=conLog.filter(l=>l.tab!==t?.id); renderConsole(); };
 
 /* ---- KEYBOARD ---- */
 document.onkeydown=e=>{
-  if(e.key==="Escape"){ closeCtx(); stopPick(); ["themePanel","cloakerPanel","codePanel"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
+  if(e.key==="Escape"){ closeCtx(); ["themePanel","cloakerPanel","codePanel","devtools"].forEach(id=>$("#"+id).classList.add("hidden")); return; }
   const mod=e.ctrlKey||e.metaKey; if(!mod) return; const k=e.key.toLowerCase();
   const map={t:()=>mkTab(""),w:()=>{ const t=curTab(); if(t) closeTab(t.id); },l:()=>{ $("#omnibox").focus(); $("#omnibox").select(); },e:toggleCode,r:()=>$("#reloadBtn").click(),",":openTheme};
   if(map[k]){ e.preventDefault(); map[k](); return; }
