@@ -113,20 +113,33 @@ const HEALTH_URL = "https://example.com/";
 let controller = null, scramjetReady = false, activeWisp = "", _swReg = null;
 
 function makeTransport(wisp) {
-  let t;
-  if (S.settings.transport === "libcurl") t = new window.LibcurlTransport.LibcurlClient({ wisp });
-  else { const E = window.EpoxyTransport; t = new (E.EpoxyClient || E.default)({ wisp }); }
-  // The transports keep idle connections to reuse, but don't notice when the
-  // site closes one (most sites do after 5-60s idle). The next request on it
-  // then hangs forever: a page that never loads after you've been idle. Asking
-  // for a fresh connection each time avoids that, at a small speed cost.
-  const req = t.request.bind(t);
-  t.request = (remote, method, body, headers, signal) => {
-    const h = (Array.isArray(headers) ? headers : Object.entries(headers || {})).filter(([k]) => String(k).toLowerCase() !== "connection");
-    h.push(["Connection", "close"]);
-    return req(remote, method, body, h, signal);
+  // The transports keep idle connections to reuse but don't notice when the
+  // site closes one (most do after 5-60s idle), and the next request on it
+  // hangs forever. So after a pause, start a fresh client before the next
+  // request instead of reusing the old pool. Requests themselves are unchanged.
+  const create = () => {
+    if (S.settings.transport === "libcurl") return new window.LibcurlTransport.LibcurlClient({ wisp });
+    const E = window.EpoxyTransport; return new (E.EpoxyClient || E.default)({ wisp });
   };
-  return t;
+  const IDLE_MS = 4000;
+  let inner = create(), lastDone = 0, active = 0, swapping = null;
+  const refresh = () => swapping || (swapping = (async () => {
+    try { const n = create(); await n.init(); inner = n; } catch (e) { console.warn("Transport refresh failed:", e); }
+    finally { swapping = null; }
+  })());
+  return {
+    get ready() { return inner.ready; },
+    init: () => inner.init(),
+    meta: () => inner.meta && inner.meta(),
+    async request(...args) {
+      if (swapping) await swapping;
+      else if (!active && lastDone && Date.now() - lastDone > IDLE_MS) await refresh();
+      active++;
+      try { return await inner.request(...args); }
+      finally { active--; lastDone = Date.now(); }
+    },
+    connect: (...args) => inner.connect(...args),
+  };
 }
 
 // Fetch a page through a transport directly; true if the wisp server can reach the web.
