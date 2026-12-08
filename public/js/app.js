@@ -105,7 +105,7 @@ async function bootApp() {
   if (window.isSecureContext && "serviceWorker" in navigator)
     navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
   // Coming back online: find the engines again.
-  window.addEventListener("online", () => initScramjet());
+  window.addEventListener("online", () => initScramjet(true));
 }
 
 /* ---- PROXY (Scramjet 2.x controller when available, server /proxy fallback) ---- */
@@ -315,7 +315,29 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.addEventListener("cont
 window.addEventListener("message", e => {
   if (e.origin === location.origin && e.data && e.data.universe === "sj-lost") relinkScramjet(true);
 });
-const initScramjet = detectEngines; // old name, used by "Apply & reconnect"
+// Keeps reconnecting until every engine is green: after a check, any engine
+// that failed is tried again in 2s, 4s, 8s... up to once a minute. Stops while
+// offline or the tab is hidden, and starts over on "Apply & reconnect".
+let _detecting = null, _retryT = null, _retryN = 0, retryNote = "";
+function initScramjet(manual) {
+  clearTimeout(_retryT); _retryT = null;
+  if (manual) _retryN = 0;
+  if (_detecting) return _detecting;
+  _detecting = detectEngines().catch(e => console.warn("Engine check failed:", e))
+    .finally(() => { _detecting = null; scheduleRetry(); });
+  return _detecting;
+}
+function scheduleRetry() {
+  const missing = ["scramjet", "uv", "rammerhead"].filter(k => !avail[k]);
+  if (!missing.length || !navigator.onLine) { _retryN = 0; retryNote = ""; updateWispStatus(); return; }
+  const wait = Math.min(60000, 2000 * 2 ** _retryN); _retryN++;
+  retryNote = "Reconnecting " + missing.map(k => ENGINE_NAMES[k]).join(", ") + " in " + Math.round(wait / 1000) + "s (try " + _retryN + ")";
+  updateWispStatus();
+  _retryT = setTimeout(function retry() {
+    if (document.hidden) { _retryT = setTimeout(retry, 5000); return; }   // wait until the tab is visible again
+    initScramjet();
+  }, wait);
+}
 
 /* Rammerhead links: /<session>/<url shuffled with the session's dictionary> */
 const RH_BASE = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz~-";
@@ -611,9 +633,10 @@ function updateWispStatus(){
     const tick=k=>(avail[k]?"✓ ":"✕ ")+ENGINE_NAMES[k];
     el.innerHTML=esc(ok?("Using "+ENGINE_NAMES[engineNow]+(activeWisp&&engineNow!=="rammerhead"?" via "+activeWisp:"")):"Using the basic /proxy fallback (no engine available)")+
       "<br>"+esc([tick("scramjet"),tick("uv"),tick("rammerhead")].join("   "))+(engineNote?"<br>"+esc(engineNote):"")+
-      ["scramjet","uv","rammerhead"].filter(k=>!avail[k]&&engineWhy[k]).map(k=>"<br><small>"+esc(ENGINE_NAMES[k]+": "+engineWhy[k])+"</small>").join("");
+      ["scramjet","uv","rammerhead"].filter(k=>!avail[k]&&engineWhy[k]).map(k=>"<br><small>"+esc(ENGINE_NAMES[k]+": "+engineWhy[k])+"</small>").join("")+
+      (retryNote?"<br><small>"+esc(retryNote)+"</small>":"");
   }
-  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+ENGINE_LABEL[engineNow]+((S.settings.engine||"auto")==="auto"?" (auto)":"");
+  const fe=$("#engineInfo"); if(fe) fe.textContent="engine: "+ENGINE_LABEL[engineNow]+((S.settings.engine||"auto")==="auto"?" (auto)":"")+(retryNote?" · reconnecting…":"");
 }
 $("#themeBtn").onclick=openTheme;
 $("#closeThemePanel").onclick=()=>$("#themePanel").classList.add("hidden");
@@ -705,7 +728,7 @@ $("#setApply").onclick=async()=>{
   S.settings.homepage=$("#setHome").value.trim();
   save();
   $("#wispStatus2").textContent="Reconnecting…"; $("#wispStatus2").classList.remove("ok");
-  await initScramjet();
+  await initScramjet(true);
 };
 $("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",homepage:""}); save(); syncAdblock(); fillSettings(); updatePlaceholders(); pickEngine(); };
 

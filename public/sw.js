@@ -17,25 +17,30 @@ const AB_CACHE = "universe-adblock", AB_KEY = "/__adblock_state";
 let abState = null;   // { on, extra:[] }
 let abHosts = null;   // Set of blocked domains
 
-async function loadAdblock() {
-  if (!abState) {
+// Loading is shared: however many requests arrive at once, each list is
+// fetched one time. Requests never wait for the big list (about 5 MB): they
+// use the small built-in list until the big one is ready.
+let _abStateP = null, _abSmallP = null, _abBigP = null;
+function loadAdblock() {
+  _abStateP = _abStateP || (async () => {
     try {
       const r = await (await caches.open(AB_CACHE)).match(AB_KEY);
-      abState = r ? await r.json() : { on: true, extra: [] };
-    } catch { abState = { on: true, extra: [] }; }
-  }
-  if (!abHosts) {
-    // The server's full list (HaGeZi Pro + built-in), with the small built-in
-    // list as a fallback.
+      abState = abState || (r ? await r.json() : { on: true, extra: [] });
+    } catch { abState = abState || { on: true, extra: [] }; }
+  })();
+  _abSmallP = _abSmallP || (async () => {
+    try { const small = new Set(await (await fetch("/adblock/hosts.json")).json()); if (!abHosts) abHosts = small; }
+    catch { if (!abHosts) abHosts = new Set(); }
+  })();
+  _abBigP = _abBigP || (async () => {
     try {
       const r = await fetch("/adblock/domains.txt");
       if (!r.ok) throw 0;
-      abHosts = new Set((await r.text()).split("\n").filter(Boolean));
-    } catch {
-      try { abHosts = new Set(await (await fetch("/adblock/hosts.json")).json()); }
-      catch { abHosts = new Set(); }
-    }
-  }
+      const big = new Set((await r.text()).split("\n").filter(Boolean));
+      if (big.size) abHosts = big;
+    } catch { _abBigP = null; }   // try again on a later request
+  })();
+  return Promise.all([_abStateP, _abSmallP]);
 }
 
 function hostBlocked(host) {
@@ -72,8 +77,8 @@ function blockedResponse(request) {
 }
 
 async function routeWithAdblock(event, handler) {
-  await loadAdblock();
-  if (abState.on) {
+  try { await loadAdblock(); } catch {}
+  if (abState && abState.on && abHosts) {
     const host = targetHost(event.request);
     if (host && hostBlocked(host)) return blockedResponse(event.request);
   }
