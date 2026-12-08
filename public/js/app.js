@@ -732,6 +732,13 @@ $("#setApply").onclick=async()=>{
 };
 $("#setReset").onclick=()=>{ Object.assign(S.settings,{wisp:"",transport:"epoxy",publicWisp:false,publicWispUrl:"",search:"google",engine:"auto",adblock:true,adblockExtra:"",homepage:""}); save(); syncAdblock(); fillSettings(); updatePlaceholders(); pickEngine(); };
 
+/* ---- INSTALL AS APP ---- */
+// Chrome and Edge fire this when Universe can be installed; show the button then.
+let _installEvt=null;
+window.addEventListener("beforeinstallprompt",e=>{ e.preventDefault(); _installEvt=e; $("#installBox").classList.remove("hidden"); });
+window.addEventListener("appinstalled",()=>{ _installEvt=null; $("#installBox").classList.add("hidden"); });
+$("#installBtn").onclick=async()=>{ if(!_installEvt) return; _installEvt.prompt(); try{ await _installEvt.userChoice; }catch{} _installEvt=null; $("#installBox").classList.add("hidden"); };
+
 /* ---- CODE EDITOR (DevSpace-style) ---- */
 const FE_COLORS={html:"#e34c26",htm:"#e34c26",css:"#264de4",js:"#f7df1e",mjs:"#f7df1e",json:"#6ee7b7",ts:"#3178c6",jsx:"#61dafb",tsx:"#3178c6",py:"#3572a5",md:"#88aa99",svg:"#ff9800",txt:"#9aa"};
 const feExt=n=>{ const p=String(n).split("."); return p.length>1?p[p.length-1].toLowerCase():"txt"; };

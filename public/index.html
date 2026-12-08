@@ -4,7 +4,10 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Universe</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><circle cx=%2216%22 cy=%2216%22 r=%2214%22 fill=%22%238a7cff%22/></svg>">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0a0a1a">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@1,600;1,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/css/style.css" />
@@ -49,6 +52,7 @@
           <!-- SETTINGS -->
           <div class="dt-view" id="dtSettings">
             <div class="dt-settings">
+              <div id="installBox" class="dt-field hidden"><button id="installBtn" class="run-btn">Install Universe as an app</button><div class="dt-hint">Adds Universe to your Start menu and taskbar, in its own window.</div></div>
               <h3>Proxy settings</h3>
               <p class="dt-sub">Update the proxy engine without a rebuild. Changes apply on reconnect.</p>
               <div class="dt-field"><label>Proxy engine</label><select id="setEngine" class="lang-select2"></select><div class="dt-hint">Auto uses the best engine that works here: Scramjet, then Ultraviolet, then Rammerhead. If the one you pick stops working, Universe switches automatically.</div></div>

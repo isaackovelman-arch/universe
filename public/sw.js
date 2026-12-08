@@ -110,7 +110,7 @@ function sjLostResponse() {
 // editor work. Always tries the network first so updates show up right away.
 // Websites themselves still need a connection.
 const SHELL_CACHE = "universe-shell-v1";
-const SHELL = ["/", "/css/style.css", "/js/app.js", "/js/uv-transport.mjs", "/adblock/hosts.json",
+const SHELL = ["/", "/manifest.json", "/icons/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png", "/css/style.css", "/js/app.js", "/js/uv-transport.mjs", "/adblock/hosts.json",
   "/scram/scramjet.js", "/controller/controller.api.js", "/epoxy/index.js", "/libcurl/index.js",
   "/baremux/index.js", "/uv/uv.bundle.js", "/uv/uv.config.js"];
 self.addEventListener("install", (event) => {
