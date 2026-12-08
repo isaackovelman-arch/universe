@@ -29,7 +29,37 @@ const PORT = process.env.PORT || 8080;
 // Same list the service worker uses for Scramjet and Ultraviolet. Here it
 // covers Rammerhead and the /proxy/ fallback. The page sets two cookies:
 // ub_ab=1 when blocking is on, ub_abx = extra hosts the user added.
-const AD_HOSTS = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, "public/adblock/hosts.json"), "utf8")));
+const BASE_HOSTS = JSON.parse(fs.readFileSync(path.join(__dirname, "public/adblock/hosts.json"), "utf8"));
+let AD_HOSTS = new Set(BASE_HOSTS);
+let adListText = BASE_HOSTS.join("\n"), adListVersion = "base";
+
+// The big list: HaGeZi's "Pro" DNS blocklist (about 150k ad, tracker and scam
+// domains). Downloaded at startup and once a day, kept in data/ so it still
+// works if GitHub can't be reached. If it never downloads, the small built-in
+// list above is used.
+const HAGEZI_URL = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt";
+const hageziFile = path.join(__dirname, "data", "hagezi-pro.txt");
+function useHagezi(text) {
+  const set = new Set(BASE_HOSTS);
+  for (const line of text.split("\n")) {
+    const m = line.trim().match(/^\|\|([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)\^$/i);
+    if (m) set.add(m[1].toLowerCase());
+  }
+  if (set.size < BASE_HOSTS.length + 1000) return false;   // not a real list
+  AD_HOSTS = set; adListText = [...set].join("\n"); adListVersion = String(Date.now());
+  console.log(`Ad blocker: ${set.size.toLocaleString()} blocked domains`);
+  return true;
+}
+try { useHagezi(fs.readFileSync(hageziFile, "utf8")); } catch {}
+async function updateHagezi() {
+  try {
+    const r = await fetch(HAGEZI_URL, { signal: AbortSignal.timeout(60000) });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const text = await r.text();
+    if (useHagezi(text)) { fs.mkdirSync(path.dirname(hageziFile), { recursive: true }); fs.writeFileSync(hageziFile, text); }
+  } catch (e) { console.warn("Ad blocker: couldn't download the HaGeZi list (" + e.message + "), using " + (adListVersion === "base" ? "the built-in list" : "the saved copy")); }
+}
+updateHagezi(); setInterval(updateHagezi, 24 * 60 * 60 * 1000).unref();
 function readCookie(req, name) {
   const m = String(req.headers.cookie || "").match(new RegExp("(?:^|;\\s*)" + name + "=([^;]*)"));
   if (!m) return null;
@@ -268,6 +298,12 @@ app.all(/^\/proxy\/(.+)$/, async (req, res) => {
 
 /* ───────────────────────── Static + API ───────────────────────── */
 app.use(express.json({ limit: "5mb" }));
+// Full blocklist for the service worker (Scramjet and Ultraviolet), one domain per line.
+app.get("/adblock/domains.txt", (req, res) => {
+  res.set({ "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache", ETag: '"' + adListVersion + '"' });
+  if (req.headers["if-none-match"] === '"' + adListVersion + '"') return res.status(304).end();
+  res.end(adListText);
+});
 app.use(express.static(path.join(__dirname, "public")));
 
 // Scramjet 2.x bundles: the core rewriter, the controller (page + service

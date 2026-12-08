@@ -25,8 +25,16 @@ async function loadAdblock() {
     } catch { abState = { on: true, extra: [] }; }
   }
   if (!abHosts) {
-    try { abHosts = new Set(await (await fetch("/adblock/hosts.json")).json()); }
-    catch { abHosts = new Set(); }
+    // The server's full list (HaGeZi Pro + built-in), with the small built-in
+    // list as a fallback.
+    try {
+      const r = await fetch("/adblock/domains.txt");
+      if (!r.ok) throw 0;
+      abHosts = new Set((await r.text()).split("\n").filter(Boolean));
+    } catch {
+      try { abHosts = new Set(await (await fetch("/adblock/hosts.json")).json()); }
+      catch { abHosts = new Set(); }
+    }
   }
 }
 
@@ -91,7 +99,41 @@ function sjLostResponse() {
     { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 
+/* ── Offline ── */
+// Universe's own files are kept in Cache Storage, so Universe still opens
+// with no internet (or with the server off): tabs, Theme, Cloak and the Code
+// editor work. Always tries the network first so updates show up right away.
+// Websites themselves still need a connection.
+const SHELL_CACHE = "universe-shell-v1";
+const SHELL = ["/", "/css/style.css", "/js/app.js", "/js/uv-transport.mjs", "/adblock/hosts.json",
+  "/scram/scramjet.js", "/controller/controller.api.js", "/epoxy/index.js", "/libcurl/index.js",
+  "/baremux/index.js", "/uv/uv.bundle.js", "/uv/uv.config.js"];
+self.addEventListener("install", (event) => {
+  event.waitUntil(caches.open(SHELL_CACHE).then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => {})))));
+});
+function isShell(url) {
+  return url.origin === self.location.origin && (url.pathname === "/" || url.pathname === "/index.html" || SHELL.includes(url.pathname) ||
+    /^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(url.href));
+}
+async function shellFetch(request) {
+  const url = new URL(request.url), key = url.pathname === "/index.html" ? "/" : request;
+  try {
+    const res = await fetch(request);
+    if (res.ok || res.type === "opaque") { const copy = res.clone(); caches.open(SHELL_CACHE).then((c) => c.put(key, copy)).catch(() => {}); }
+    return res;
+  } catch (e) {
+    const hit = await caches.match(key, { ignoreSearch: true });
+    if (hit) return hit;
+    throw e;
+  }
+}
+
 self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method === "GET" && (isShell(url) || /^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(url.href))) {
+    event.respondWith(shellFetch(event.request));
+    return;
+  }
   if ($scramjetController.shouldRoute(event)) {
     event.respondWith(routeWithAdblock(event, () => $scramjetController.route(event)));
   } else if (uv.route(event)) {

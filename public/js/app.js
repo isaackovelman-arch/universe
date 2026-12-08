@@ -100,6 +100,12 @@ async function bootApp() {
   if (!S.tabs.some(t=>t.id===S.activeId)) S.activeId=S.tabs[0].id;
   syncAdblock();
   renderAll();
+  // Register the service worker right away (not only once an engine works),
+  // so Universe's files get saved for offline use on the first visit.
+  if (window.isSecureContext && "serviceWorker" in navigator)
+    navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+  // Coming back online: find the engines again.
+  window.addEventListener("online", () => initScramjet());
 }
 
 /* ---- PROXY (Scramjet 2.x controller when available, server /proxy fallback) ---- */
@@ -500,6 +506,7 @@ function mkNewTab(tab){
 /* ---- NAV ---- */
 function go(input) {
   const url=resolve(input); if(!url) return;
+  if(!navigator.onLine){ uiAlert("You're offline","Websites need an internet connection. Universe itself, Theme, Cloak and the Code editor still work."); return; }
   let t=curTab();
   if(!t||t.kind==="newtab"){
     if(!t){ t=mkTab("",{silent:true}); S.activeId=t.id; }
